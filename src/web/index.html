@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LIS Bridge Patklin — Monitoring Alat Lab</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --blue: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    header {
+      padding: 16px 24px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      background: #0b1220;
+    }
+    header h1 { margin: 0; font-size: 1.2rem; }
+    header .sub { color: var(--muted); font-size: 0.85rem; }
+    main { max-width: 1280px; margin: 0 auto; padding: 20px 24px 48px; }
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .kpi-label { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi-val { font-size: 1.7rem; font-weight: 700; margin-top: 4px; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .b-green { background: rgba(34, 197, 94, 0.18); color: var(--green); }
+    .b-blue { background: rgba(56, 189, 248, 0.18); color: var(--blue); }
+    .b-amber { background: rgba(245, 158, 11, 0.18); color: var(--amber); }
+    .b-red { background: rgba(239, 68, 68, 0.18); color: var(--red); }
+    .b-muted { background: rgba(148, 163, 184, 0.18); color: var(--muted); }
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin: 22px 0 14px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+    .tab-btn {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 14px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .tab-btn.active { background: var(--blue); color: #0b1220; border-color: var(--blue); }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.86rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; }
+    pre {
+      margin: 0;
+      white-space: pre-wrap;
+      word-break: break-all;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.78rem;
+      background: #0b1220;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      max-height: 200px;
+      overflow: auto;
+    }
+    button.action {
+      background: #0ea5e9;
+      color: #0b1220;
+      border: none;
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 0.78rem;
+    }
+    .form-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    input, select {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #0b1220;
+      color: var(--text);
+    }
+    .hidden { display: none; }
+    .meta { color: var(--muted); font-size: 0.78rem; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>LIS Bridge Patklin — Multi-Analyzer Middleware</h1>
+      <div class="sub">Target LIS: <code id="lisEndpoint">-</code> &middot; Auto-refresh 3 detik</div>
+    </div>
+    <div class="sub" id="lastSync">Memuat...</div>
+  </header>
+
+  <main>
+    <div class="grid-4" id="kpiRow"></div>
+
+    <h3 style="margin: 8px 0 10px; font-size: 1rem;">Status Koneksi Alat Laboratorium</h3>
+    <div class="grid-4" id="instrumentsGrid"></div>
+
+    <div class="tabs">
+      <button class="tab-btn active" onclick="switchTab('results', this)">Hasil Pemeriksaan</button>
+      <button class="tab-btn" onclick="switchTab('raw', this)">Raw Traffic Log (ASTM/HL7/ASCII)</button>
+      <button class="tab-btn" onclick="switchTab('orders', this)">Order IDEE (DiaSys R910)</button>
+    </div>
+
+    <section id="tab-results" class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Waktu</th>
+            <th>Alat</th>
+            <th>Sample ID</th>
+            <th>Parameter & Hasil</th>
+            <th>Status LIS</th>
+            <th>Aksi</th>
+          </tr>
+        </thead>
+        <tbody id="resultsBody"></tbody>
+      </table>
+    </section>
+
+    <section id="tab-raw" class="card hidden">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:150px">Waktu</th>
+            <th style="width:140px">Alat</th>
+            <th style="width:80px">Arah</th>
+            <th style="width:110px">Protokol</th>
+            <th>Payload & Hex Preview</th>
+          </tr>
+        </thead>
+        <tbody id="rawBody"></tbody>
+      </table>
+    </section>
+
+    <section id="tab-orders" class="card hidden">
+      <h4 style="margin-top:0">Daftarkan Order Barcode Lokal (untuk Host Query IDEE DiaSys respons 910)</h4>
+      <form id="orderForm" onsubmit="submitOrder(event)">
+        <div class="form-row">
+          <input id="oSampleId" placeholder="Sample ID / Barcode (cth: 0042250371)" required />
+          <input id="oPatientId" placeholder="No. RM / Patient ID (cth: RM-1168)" />
+          <input id="oLastName" placeholder="Nama Belakang" />
+          <input id="oFirstName" placeholder="Nama Depan" />
+          <select id="oGender">
+            <option value="M">Laki-laki (M)</option>
+            <option value="F">Perempuan (F)</option>
+            <option value="U">Unknown (U)</option>
+          </select>
+          <select id="oSampleType">
+            <option value="S">Serum / Blood (S)</option>
+            <option value="U">Urine (U)</option>
+            <option value="P">Plasma (P)</option>
+            <option value="C">CSF (C)</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <input id="oTests" placeholder="Kode Tes R910 pisah koma (cth: GLU,CRE,AST,ALT)" required />
+          <button type="submit" class="action">Simpan Order IDEE</button>
+        </div>
+      </form>
+      <table>
+        <thead>
+          <tr>
+            <th>Sample ID</th>
+            <th>Pasien</th>
+            <th>Sample Type</th>
+            <th>Daftar Tes (Kode R910)</th>
+          </tr>
+        </thead>
+        <tbody id="ordersBody"></tbody>
+      </table>
+    </section>
+  </main>
+
+  <script>
+    let currentTab = 'results';
+
+    function esc(s) {
+      return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    function stateBadge(state) {
+      if (state === 'connected') return '<span class="badge b-green">CONNECTED</span>';
+      if (state === 'listening') return '<span class="badge b-blue">LISTENING</span>';
+      if (state === 'error') return '<span class="badge b-red">ERROR</span>';
+      if (state === 'disabled') return '<span class="badge b-muted">DISABLED</span>';
+      return '<span class="badge b-amber">' + esc(state) + '</span>';
+    }
+
+    function outboxBadge(status) {
+      if (status === 'SENT') return '<span class="badge b-green">SENT</span>';
+      if (status === 'PENDING') return '<span class="badge b-amber">PENDING</span>';
+      if (status === 'SKIPPED_QC') return '<span class="badge b-muted">QC ONLY</span>';
+      return '<span class="badge b-red">' + esc(status || 'FAILED') + '</span>';
+    }
+
+    function switchTab(tab, btn) {
+      currentTab = tab;
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('tab-results').classList.toggle('hidden', tab !== 'results');
+      document.getElementById('tab-raw').classList.toggle('hidden', tab !== 'raw');
+      document.getElementById('tab-orders').classList.toggle('hidden', tab !== 'orders');
+      refreshAll();
+    }
+
+    async function retryOutbox(id) {
+      await fetch('/api/outbox/' + id + '/retry', { method: 'POST' });
+      refreshAll();
+    }
+
+    async function submitOrder(e) {
+      e.preventDefault();
+      const payload = {
+        sampleId: document.getElementById('oSampleId').value.trim(),
+        patientId: document.getElementById('oPatientId').value.trim(),
+        patientLastName: document.getElementById('oLastName').value.trim(),
+        patientFirstName: document.getElementById('oFirstName').value.trim(),
+        patientGender: document.getElementById('oGender').value,
+        sampleType: document.getElementById('oSampleType').value,
+        tests: document.getElementById('oTests').value.split(',').map(x => x.trim()).filter(Boolean)
+      };
+      await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      e.target.reset();
+      refreshAll();
+    }
+
+    async function refreshAll() {
+      const statusRes = await fetch('/api/status').then(r => r.json());
+      document.getElementById('lisEndpoint').textContent = statusRes.lisEndpoint;
+      document.getElementById('lastSync').textContent = 'Update: ' + new Date(statusRes.now).toLocaleTimeString('id-ID');
+
+      const s = statusRes.stats;
+      document.getElementById('kpiRow').innerHTML = [
+        ['Total Hasil Masuk', s.totalResults, 'var(--blue)'],
+        ['Terkirim ke LIS', s.sentOutbox, 'var(--green)'],
+        ['Antrian / Retry', s.pendingOutbox, 'var(--amber)'],
+        ['Gagal / QC', s.failedOutbox + ' / ' + s.qcCount + ' QC', s.failedOutbox > 0 ? 'var(--red)' : 'var(--muted)']
+      ].map(([label, val, color]) => `
+        <div class="card">
+          <div class="kpi-label">${label}</div>
+          <div class="kpi-val" style="color:${color}">${val}</div>
+        </div>
+      `).join('');
+
+      document.getElementById('instrumentsGrid').innerHTML = statusRes.instruments.map(inst => `
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <strong>${esc(inst.name)}</strong>
+            ${stateBadge(inst.state)}
+          </div>
+          <div class="meta">Driver: <code>${esc(inst.driver)}</code></div>
+          <div class="meta">Endpoint: <code>${esc(inst.endpoint)}</code></div>
+          <div class="meta">Pesan diterima: <strong>${inst.messagesReceived}</strong> &middot; Koneksi aktif: ${inst.activeConnections}</div>
+          ${inst.lastError ? `<div class="meta" style="color:var(--red)">Error: ${esc(inst.lastError)}</div>` : ''}
+        </div>
+      `).join('');
+
+      if (currentTab === 'results') {
+        const res = await fetch('/api/results?limit=30').then(r => r.json());
+        document.getElementById('resultsBody').innerHTML = res.results.map(r => {
+          const itemsHtml = (r.payload.items || []).map(it =>
+            `<code>${esc(it.lisCode)}</code>: <strong>${esc(it.value)}</strong> ${esc(it.unit || '')}` +
+            (it.abnormalFlag ? ` <span class="badge b-amber">${esc(it.abnormalFlag)}</span>` : '')
+          ).join('<br/>');
+          return `
+            <tr>
+              <td>${new Date(r.created_at).toLocaleString('id-ID')}</td>
+              <td><code>${esc(r.instrument_id)}</code></td>
+              <td><strong>${esc(r.sample_id)}</strong>${r.is_qc ? '<br/><span class="badge b-muted">QC</span>' : ''}</td>
+              <td>${itemsHtml}</td>
+              <td>${outboxBadge(r.outbox_status)}${r.last_error ? `<div class="meta" style="color:var(--red)">${esc(r.last_error)}</div>` : ''}</td>
+              <td>${r.outbox_id ? `<button class="action" onclick="retryOutbox(${r.outbox_id})">Retry</button>` : '-'}</td>
+            </tr>
+          `;
+        }).join('') || '<tr><td colspan="6" class="meta">Belum ada hasil masuk.</td></tr>';
+      }
+
+      if (currentTab === 'raw') {
+        const raw = await fetch('/api/raw-logs?limit=40').then(r => r.json());
+        document.getElementById('rawBody').innerHTML = raw.logs.map(l => `
+          <tr>
+            <td>${new Date(l.created_at).toLocaleString('id-ID')}</td>
+            <td><code>${esc(l.instrument_id)}</code></td>
+            <td><span class="badge ${l.direction === 'IN' ? 'b-blue' : 'b-green'}">${esc(l.direction)}</span></td>
+            <td><code>${esc(l.protocol)}</code></td>
+            <td>
+              <pre>${esc(l.raw_payload)}</pre>
+              <div class="meta">HEX: <code>${esc(l.hex_preview.slice(0, 120))}</code></div>
+            </td>
+          </tr>
+        `).join('') || '<tr><td colspan="5" class="meta">Belum ada raw traffic.</td></tr>';
+      }
+
+      if (currentTab === 'orders') {
+        const ord = await fetch('/api/orders').then(r => r.json());
+        document.getElementById('ordersBody').innerHTML = ord.orders.map(o => `
+          <tr>
+            <td><strong>${esc(o.sampleId)}</strong></td>
+            <td>${esc(o.patientId || '-')} &middot; ${esc(o.patientLastName || '')} ${esc(o.patientFirstName || '')}</td>
+            <td><code>${esc(o.sampleType || 'S')}</code></td>
+            <td>${(o.tests || []).map(t => `<span class="badge b-blue">${esc(t)}</span>`).join(' ')}</td>
+          </tr>
+        `).join('') || '<tr><td colspan="4" class="meta">Belum ada order IDEE lokal.</td></tr>';
+      }
+    }
+
+    refreshAll();
+    setInterval(refreshAll, 3000);
+  </script>
+</body>
+</html>

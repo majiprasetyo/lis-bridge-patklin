@@ -1,0 +1,81 @@
+{
+  "lis": {
+    "mode": "base44",
+    "base44ApiBaseUrl": "https://lis-lab-klinik-labkes-pwk.base44.app/api/entities",
+    "bridgeOperatorEmail": "bridge@labkes-pwk.local",
+    "resultEndpointUrl": "http://127.0.0.1:4000/api/lis/results",
+    "orderQueryEndpointUrl": "http://127.0.0.1:4000/api/lis/orders",
+    "apiKey": "",
+    "timeoutMs": 10000,
+    "retryIntervalMs": 10000,
+    "maxRetries": 10,
+    "forwardQcResults": false
+  },
+  "web": {
+    "host": "0.0.0.0",
+    "port": 3000
+  },
+  "instruments": [
+    {
+      "id": "sysmex-xn330-1",
+      "name": "Sysmex XN-330",
+      "driver": "sysmex-xn330",
+      "enabled": true,
+      "transport": "tcp-server",
+      "host": "0.0.0.0",
+      "port": 5100,
+      "options": {
+        "ackTimeoutMs": 15000,
+        "frameSize": 240
+      }
+    },
+    {
+      "id": "diasys-r910-1",
+      "name": "DiaSys respons 910",
+      "driver": "diasys-r910",
+      "enabled": true,
+      "transport": "tcp-server",
+      "host": "0.0.0.0",
+      "port": 6669,
+      "options": {
+        "lisIdentifier": "LIS-PATKLIN",
+        "instrumentIdentifier": "DiasysTech^R910^280001",
+        "ackTimeoutMs": 15000,
+        "frameSize": 230,
+        "defaultSampleType": "S"
+      }
+    },
+    {
+      "id": "sdbiosensor-f200-1",
+      "name": "SD Biosensor STANDARD F200",
+      "driver": "sdbiosensor-f200",
+      "enabled": true,
+      "transport": "tcp-server",
+      "host": "0.0.0.0",
+      "port": 5200,
+      "options": {
+        "receivingApp": "LIS-BRIDGE",
+        "receivingFacility": "PATKLIN"
+      }
+    },
+    {
+      "id": "mindray-ua600-1",
+      "name": "Mindray UA-600T",
+      "driver": "mindray-ua600",
+      "enabled": true,
+      "transport": "tcp-server",
+      "host": "0.0.0.0",
+      "port": 5300,
+      "serial": {
+        "path": "COM3",
+        "baudRate": 9600,
+        "dataBits": 8,
+        "stopBits": 1,
+        "parity": "none"
+      },
+      "options": {
+        "idleTimeoutMs": 1200
+      }
+    }
+  ]
+}

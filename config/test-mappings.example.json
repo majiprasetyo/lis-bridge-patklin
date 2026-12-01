@@ -1,0 +1,127 @@
+{
+  "sysmex-xn330": {
+    "WBC": {
+      "lisCode": "LEU",
+      "name": "Leukosit",
+      "loinc": "6690-2",
+      "multiplier": 1000,
+      "applyMultiplierIfUnitMatches": "10*3",
+      "targetUnit": "/mm3",
+      "decimals": 0
+    },
+    "RBC": {
+      "lisCode": "ERI",
+      "name": "Eritrosit",
+      "loinc": "789-8",
+      "targetUnit": "juta/mm3"
+    },
+    "HGB": {
+      "lisCode": "HB",
+      "name": "Hemoglobin",
+      "loinc": "718-7",
+      "targetUnit": "g/dL"
+    },
+    "HCT": {
+      "lisCode": "HT",
+      "name": "Hematokrit",
+      "loinc": "4544-3",
+      "targetUnit": "%"
+    },
+    "PLT": {
+      "lisCode": "TROM",
+      "name": "Trombosit",
+      "loinc": "777-3",
+      "multiplier": 1000,
+      "applyMultiplierIfUnitMatches": "10*3",
+      "targetUnit": "/mm3",
+      "decimals": 0
+    },
+    "MCV": { "lisCode": "MCV", "name": "MCV", "loinc": "787-2", "targetUnit": "fL" },
+    "MCH": { "lisCode": "MCH", "name": "MCH", "loinc": "785-6", "targetUnit": "pg" },
+    "MCHC": { "lisCode": "MCHC", "name": "MCHC", "loinc": "786-4", "targetUnit": "g/dL" },
+    "BASO%": { "lisCode": "DIFF-BAS", "name": "Basofil", "loinc": "30180-4", "targetUnit": "%" },
+    "EO%": { "lisCode": "DIFF-EOS", "name": "Eosinofil", "loinc": "26450-7", "targetUnit": "%" },
+    "NEUT%": { "lisCode": "DIFF-NEU", "name": "Neutrofil Segmen", "loinc": "26511-6", "targetUnit": "%" },
+    "LYMPH%": { "lisCode": "DIFF-LIM", "name": "Limfosit", "loinc": "26478-8", "targetUnit": "%" },
+    "MONO%": { "lisCode": "DIFF-MON", "name": "Monosit", "loinc": "26485-3", "targetUnit": "%" }
+  },
+  "diasys-r910": {
+    "GLU": {
+      "lisCode": "GDS",
+      "lisCodeAliases": ["GDP", "G2PP", "GDS-BIO", "GDMO-BIO"],
+      "name": "Glukosa Sewaktu / Puasa / 2 JPP",
+      "loinc": "2345-7",
+      "targetUnit": "mg/dL"
+    },
+    "CHO": {
+      "lisCode": "CHOL",
+      "name": "Kolesterol Total",
+      "loinc": "2093-3",
+      "targetUnit": "mg/dL"
+    },
+    "CHOL": {
+      "lisCode": "CHOL",
+      "name": "Kolesterol Total",
+      "loinc": "2093-3",
+      "targetUnit": "mg/dL"
+    },
+    "TRI": {
+      "lisCode": "TG",
+      "name": "Trigliserida",
+      "loinc": "2571-8",
+      "targetUnit": "mg/dL"
+    },
+    "TRIG": {
+      "lisCode": "TG",
+      "name": "Trigliserida",
+      "loinc": "2571-8",
+      "targetUnit": "mg/dL"
+    },
+    "HDL": { "lisCode": "HDL", "name": "HDL", "loinc": "2085-9", "targetUnit": "mg/dL" },
+    "LDL": { "lisCode": "LDL", "name": "LDL", "loinc": "13457-7", "targetUnit": "mg/dL" },
+    "URE": { "lisCode": "UREUM", "name": "Ureum", "loinc": "22664-7", "targetUnit": "mg/dL" },
+    "UREA": { "lisCode": "UREUM", "name": "Ureum", "loinc": "22664-7", "targetUnit": "mg/dL" },
+    "CRE": { "lisCode": "KREA", "name": "Kreatinin", "loinc": "2160-0", "targetUnit": "mg/dL" },
+    "CREA": { "lisCode": "KREA", "name": "Kreatinin", "loinc": "2160-0", "targetUnit": "mg/dL" },
+    "UA": { "lisCode": "AU", "name": "Asam Urat", "loinc": "3084-1", "targetUnit": "mg/dL" },
+    "AST": { "lisCode": "SGOT", "name": "SGOT/AST", "loinc": "1920-8", "targetUnit": "U/L" },
+    "ALT": { "lisCode": "SGPT", "name": "SGPT/ALT", "loinc": "1742-6", "targetUnit": "U/L" },
+    "TP": { "lisCode": "TP", "name": "Protein Total", "loinc": "2885-2", "targetUnit": "g/dL" },
+    "ALB": { "lisCode": "ALB", "name": "Albumin", "loinc": "1751-7", "targetUnit": "g/dL" },
+    "TBIL": { "lisCode": "BILT", "name": "Bilirubin Total", "loinc": "1975-2", "targetUnit": "mg/dL" },
+    "BILT": { "lisCode": "BILT", "name": "Bilirubin Total", "loinc": "1975-2", "targetUnit": "mg/dL" },
+    "DBIL": { "lisCode": "BILD", "name": "Bilirubin Direk", "loinc": "1968-7", "targetUnit": "mg/dL" },
+    "BILD": { "lisCode": "BILD", "name": "Bilirubin Direk", "loinc": "1968-7", "targetUnit": "mg/dL" },
+    "ALP": { "lisCode": "ALP", "name": "Alkali Fosfatase (ALP)", "loinc": "6768-6", "targetUnit": "U/L" },
+    "GGT": { "lisCode": "GGT", "name": "Gamma GT", "loinc": "2324-2", "targetUnit": "U/L" },
+    "MALB": { "lisCode": "MALB", "name": "Mikroalbumin Urin", "targetUnit": "mg/L" },
+    "HBA1C": { "lisCode": "HBA1C", "name": "HbA1c", "loinc": "4548-4", "targetUnit": "%" }
+  },
+  "sdbiosensor-f200": {
+    "HBA1C": { "lisCode": "HBA1C", "name": "HbA1c", "loinc": "4548-4", "targetUnit": "%" },
+    "DDIMER": { "lisCode": "DDIM", "name": "D-Dimer", "loinc": "48065-7" },
+    "TROPT": { "lisCode": "TROPT", "name": "Troponin T", "loinc": "6598-7" },
+    "TSH": { "lisCode": "TSH", "name": "TSH", "targetUnit": "mIU/L" },
+    "COVID_AG": { "lisCode": "COV-AG", "name": "SARS-CoV-2 Rapid Antigen", "loinc": "94558-4" },
+    "HBSAG": { "lisCode": "HBSAG", "name": "HBsAg", "loinc": "5196-1" },
+    "AHBS": { "lisCode": "AHBS", "name": "Anti-HBs" },
+    "AHCV": { "lisCode": "AHCV", "name": "Anti-HCV" },
+    "HIV": { "lisCode": "HIV", "lisCodeAliases": ["HIV-R1"], "name": "HIV" },
+    "NS1": { "lisCode": "DEN-NS1", "name": "Dengue NS1" },
+    "DEN_IGG": { "lisCode": "DEN-IGG", "name": "Dengue IgG" },
+    "DEN_IGM": { "lisCode": "DEN-IGM", "name": "Dengue IgM" },
+    "SIFILIS": { "lisCode": "SIFILIS", "name": "Syphilis Rapid" }
+  },
+  "mindray-ua600": {
+    "LEU": { "lisCode": "U-LEU", "name": "Leukosit Esterase", "loinc": "5799-2" },
+    "NIT": { "lisCode": "U-NIT", "name": "Nitrit", "loinc": "5802-4" },
+    "PH": { "lisCode": "U-PH", "name": "pH Urine", "loinc": "5803-2" },
+    "UBG": { "lisCode": "U-URO", "name": "Urobilinogen", "loinc": "5818-0" },
+    "PRO": { "lisCode": "U-PROT", "name": "Protein Urine", "loinc": "5804-0" },
+    "BLD": { "lisCode": "U-BLD", "name": "Darah (Blood) Urine", "loinc": "5794-3" },
+    "GLU": { "lisCode": "U-GLU", "name": "Glukosa Urine", "loinc": "5792-7" },
+    "SG": { "lisCode": "U-BJ", "name": "Berat Jenis", "loinc": "5811-5" },
+    "KET": { "lisCode": "U-KET", "name": "Keton", "loinc": "5797-6" },
+    "BIL": { "lisCode": "U-BIL", "name": "Bilirubin Urine", "loinc": "5770-3" }
+  }
+}

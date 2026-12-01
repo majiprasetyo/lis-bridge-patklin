@@ -1,0 +1,138 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { LisBridgeApp } from '../bridge.ts';
+import type { LisOrderInfo } from '../types.ts';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DASHBOARD_HTML_PATH = path.join(__dirname, 'index.html');
+
+function sendJson(res: http.ServerResponse, statusCode: number, data: unknown): void {
+  const body = JSON.stringify(data);
+  res.writeHead(statusCode, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+async function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  return raw ? JSON.parse(raw) : {};
+}
+
+export class WebDashboardServer {
+  private app: LisBridgeApp;
+  private server: http.Server | null = null;
+
+  constructor(app: LisBridgeApp) {
+    this.app = app;
+  }
+
+  async start(): Promise<void> {
+    const html = fs.readFileSync(DASHBOARD_HTML_PATH, 'utf8');
+    const server = http.createServer(async (req, res) => {
+      try {
+        const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+
+        if (req.method === 'GET' && url.pathname === '/') {
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+          res.end(html);
+          return;
+        }
+
+        if (req.method === 'GET' && url.pathname === '/api/status') {
+          sendJson(res, 200, {
+            now: new Date().toISOString(),
+            lisEndpoint: this.app.forwarder.getActiveEndpointLabel(),
+            stats: this.app.store.getSummaryStats(),
+            instruments: this.app.getStatuses(),
+          });
+          return;
+        }
+
+        if (req.method === 'GET' && url.pathname === '/api/results') {
+          const limit = Math.min(200, Number(url.searchParams.get('limit') ?? 50));
+          const instrumentId = url.searchParams.get('instrumentId') || undefined;
+          const rows = this.app.store.listResults(limit, instrumentId).map((r) => ({
+            ...r,
+            payload: JSON.parse(r.payload_json),
+          }));
+          sendJson(res, 200, { results: rows });
+          return;
+        }
+
+        if (req.method === 'GET' && url.pathname === '/api/raw-logs') {
+          const limit = Math.min(200, Number(url.searchParams.get('limit') ?? 60));
+          const instrumentId = url.searchParams.get('instrumentId') || undefined;
+          sendJson(res, 200, { logs: this.app.store.listRawLogs(limit, instrumentId) });
+          return;
+        }
+
+        if (req.method === 'POST' && url.pathname.startsWith('/api/outbox/') && url.pathname.endsWith('/retry')) {
+          const parts = url.pathname.split('/');
+          const outboxId = Number(parts[3]);
+          if (Number.isNaN(outboxId)) {
+            sendJson(res, 400, { error: 'Invalid outboxId' });
+            return;
+          }
+          this.app.store.requeueOutboxItem(outboxId);
+          void this.app.forwarder.flushOnce();
+          sendJson(res, 200, { ok: true, outboxId });
+          return;
+        }
+
+        if (req.method === 'GET' && url.pathname === '/api/orders') {
+          sendJson(res, 200, { orders: this.app.store.listPendingOrders(50) });
+          return;
+        }
+
+        if (req.method === 'POST' && url.pathname === '/api/orders') {
+          const body = (await readJsonBody(req)) as Partial<LisOrderInfo>;
+          if (!body.sampleId || !Array.isArray(body.tests) || body.tests.length === 0) {
+            sendJson(res, 400, { error: 'sampleId dan tests[] wajib diisi' });
+            return;
+          }
+          const order: LisOrderInfo = {
+            sampleId: String(body.sampleId).trim(),
+            patientId: body.patientId ? String(body.patientId).trim() : undefined,
+            patientLastName: body.patientLastName ? String(body.patientLastName).trim() : undefined,
+            patientFirstName: body.patientFirstName ? String(body.patientFirstName).trim() : undefined,
+            patientDob: body.patientDob ? String(body.patientDob).trim() : undefined,
+            patientGender: body.patientGender ?? 'U',
+            sampleType: body.sampleType ?? 'S',
+            priority: body.priority ?? 'R',
+            tests: body.tests.map((t) => String(t).trim()).filter(Boolean),
+          };
+          this.app.store.upsertPendingOrder(order);
+          sendJson(res, 201, { ok: true, order });
+          return;
+        }
+
+        sendJson(res, 404, { error: 'Not Found' });
+      } catch (err) {
+        sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      server.on('error', reject);
+      server.listen(this.app.config.web.port, this.app.config.web.host, () => {
+        this.server = server;
+        resolve();
+      });
+    });
+  }
+
+  async stop(): Promise<void> {
+    if (this.server) {
+      await new Promise<void>((resolve) => this.server!.close(() => resolve()));
+      this.server = null;
+    }
+  }
+}

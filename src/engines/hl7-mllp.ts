@@ -1,0 +1,222 @@
+import net from 'node:net';
+
+export const MLLP = {
+  VT: 0x0b, // Start block
+  FS: 0x1c, // End block byte 1
+  CR: 0x0d, // End block byte 2
+} as const;
+
+export interface Hl7Segment {
+  name: string;
+  fields: string[];
+}
+
+export interface ParsedHl7Message {
+  raw: string;
+  fieldSep: string;
+  encodingChars: string;
+  segments: Hl7Segment[];
+  messageControlId: string;
+  messageType: string;
+  sendingApp: string;
+  sendingFacility: string;
+  version: string;
+}
+
+export function parseHl7Message(rawMessage: string): ParsedHl7Message {
+  const normalized = rawMessage.replace(/\r\n/g, '\r').replace(/\n/g, '\r').trim();
+  const lines = normalized.split('\r').filter((l) => l.length > 0);
+  const mshLine = lines.find((l) => l.startsWith('MSH'));
+  const fieldSep = mshLine ? mshLine[3] : '|';
+
+  const segments: Hl7Segment[] = lines.map((line) => {
+    const parts = line.split(fieldSep);
+    const name = parts[0];
+    if (name === 'MSH') {
+      // HL7 convention: MSH-1 is fieldSep itself, MSH-2 is encodingChars
+      return { name, fields: [name, fieldSep, ...parts.slice(1)] };
+    }
+    return { name, fields: parts };
+  });
+
+  const msh = segments.find((s) => s.name === 'MSH');
+  return {
+    raw: normalized,
+    fieldSep,
+    encodingChars: msh?.fields[2] ?? '^~\\&',
+    segments,
+    sendingApp: msh?.fields[3] ?? '',
+    sendingFacility: msh?.fields[4] ?? '',
+    messageType: msh?.fields[9] ?? '',
+    messageControlId: msh?.fields[10] ?? String(Date.now()),
+    version: msh?.fields[12] ?? '2.6',
+  };
+}
+
+export function buildHl7Ack(
+  incoming: ParsedHl7Message,
+  ackCode: 'AA' | 'AE' | 'AR' = 'AA',
+  textMessage = 'OK',
+  receivingApp = 'LIS-BRIDGE',
+  receivingFacility = 'PATKLIN'
+): string {
+  const now = new Date();
+  const ts = [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, '0'),
+    String(now.getDate()).padStart(2, '0'),
+    String(now.getHours()).padStart(2, '0'),
+    String(now.getMinutes()).padStart(2, '0'),
+    String(now.getSeconds()).padStart(2, '0'),
+  ].join('');
+
+  const msh = [
+    'MSH',
+    incoming.encodingChars || '^~\\&',
+    receivingApp,
+    receivingFacility,
+    incoming.sendingApp || 'ANALYZER',
+    incoming.sendingFacility || '',
+    ts,
+    '',
+    'ACK^R01^ACK',
+    `ACK${ts}`,
+    'P',
+    incoming.version || '2.6',
+  ].join('|');
+
+  const msa = ['MSA', ackCode, incoming.messageControlId, textMessage].join('|');
+  return `${msh}\r${msa}\r`;
+}
+
+export function wrapMllp(hl7Message: string): Buffer {
+  return Buffer.concat([
+    Buffer.from([MLLP.VT]),
+    Buffer.from(hl7Message, 'utf8'),
+    Buffer.from([MLLP.FS, MLLP.CR]),
+  ]);
+}
+
+export interface Hl7MllpEngineOptions {
+  instrumentId: string;
+  host: string;
+  port: number;
+  receivingApp?: string;
+  receivingFacility?: string;
+  onRaw?: (direction: 'IN' | 'OUT', data: Buffer) => void;
+  onMessage: (msg: ParsedHl7Message) => Promise<void> | void;
+  onStateChange?: (state: 'listening' | 'connected' | 'disconnected' | 'error', detail?: string) => void;
+}
+
+export class Hl7MllpEngine {
+  private opts: Hl7MllpEngineOptions;
+  private server: net.Server | null = null;
+  private activeSockets = new Set<net.Socket>();
+  private stopped = false;
+
+  constructor(opts: Hl7MllpEngineOptions) {
+    this.opts = opts;
+  }
+
+  getActiveConnectionCount(): number {
+    return this.activeSockets.size;
+  }
+
+  async start(): Promise<void> {
+    this.stopped = false;
+    await new Promise<void>((resolve, reject) => {
+      const server = net.createServer((socket) => this.handleConnection(socket));
+      server.on('error', (err) => {
+        this.opts.onStateChange?.('error', err.message);
+        reject(err);
+      });
+      server.listen(this.opts.port, this.opts.host, () => {
+        this.server = server;
+        this.opts.onStateChange?.('listening');
+        resolve();
+      });
+    });
+  }
+
+  private handleConnection(socket: net.Socket): void {
+    this.activeSockets.add(socket);
+    this.opts.onStateChange?.('connected');
+
+    let rxBuffer: Buffer = Buffer.alloc(0);
+
+    socket.on('data', (chunk: Buffer) => {
+      this.opts.onRaw?.('IN', chunk);
+      rxBuffer = Buffer.concat([rxBuffer, chunk]);
+
+      while (true) {
+        const startIdx = rxBuffer.indexOf(MLLP.VT);
+        if (startIdx === -1) {
+          rxBuffer = Buffer.alloc(0);
+          break;
+        }
+        const endMarker = Buffer.from([MLLP.FS, MLLP.CR]);
+        const endIdx = rxBuffer.indexOf(endMarker, startIdx + 1);
+        if (endIdx === -1) {
+          break;
+        }
+
+        const rawMsg = rxBuffer.subarray(startIdx + 1, endIdx).toString('utf8');
+        rxBuffer = rxBuffer.subarray(endIdx + 2);
+
+        void this.processMessage(socket, rawMsg);
+      }
+    });
+
+    socket.on('error', (err) => {
+      this.opts.onStateChange?.('error', err.message);
+    });
+
+    socket.on('close', () => {
+      this.activeSockets.delete(socket);
+      if (this.activeSockets.size === 0 && !this.stopped) {
+        this.opts.onStateChange?.('listening');
+      }
+    });
+  }
+
+  private async processMessage(socket: net.Socket, rawMsg: string): Promise<void> {
+    const parsed = parseHl7Message(rawMsg);
+    try {
+      await this.opts.onMessage(parsed);
+      const ack = buildHl7Ack(
+        parsed,
+        'AA',
+        'Message Accepted',
+        this.opts.receivingApp,
+        this.opts.receivingFacility
+      );
+      const framed = wrapMllp(ack);
+      this.opts.onRaw?.('OUT', framed);
+      socket.write(framed);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const nack = buildHl7Ack(
+        parsed,
+        'AE',
+        errMsg.slice(0, 80),
+        this.opts.receivingApp,
+        this.opts.receivingFacility
+      );
+      const framed = wrapMllp(nack);
+      this.opts.onRaw?.('OUT', framed);
+      socket.write(framed);
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    for (const s of this.activeSockets) {
+      s.destroy();
+    }
+    this.activeSockets.clear();
+    if (this.server) {
+      await new Promise<void>((resolve) => this.server!.close(() => resolve()));
+      this.server = null;
+    }
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "name": "lis-bridge-patklin",
+  "version": "1.0.0",
+  "description": "Aplikasi Bridging Multi-Alat Laboratorium Klinik ke LIS (Sysmex XN-330, DiaSys respons 910, SD Biosensor STANDARD F200, Mindray UA-600/600T)",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node src/index.ts",
+    "dev": "node --watch src/index.ts",
+    "test": "node --test tests/unit.test.ts tests/e2e.test.ts tests/base44.e2e.test.ts",
+    "test:unit": "node --test tests/unit.test.ts",
+    "test:e2e": "node --test tests/e2e.test.ts tests/base44.e2e.test.ts",
+    "sim:xn330": "node simulators/sim-sysmex-xn330.ts",
+    "sim:r910": "node simulators/sim-diasys-r910.ts",
+    "sim:f200": "node simulators/sim-sdbiosensor-f200.ts",
+    "sim:ua600": "node simulators/sim-mindray-ua600.ts"
+  },
+  "optionalDependencies": {
+    "serialport": "^13.0.0"
+  }
+}
