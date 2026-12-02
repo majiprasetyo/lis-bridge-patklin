@@ -41,6 +41,7 @@ Read the relevant reference file before changing any instrument driver:
 - **DiaSys respons®910 (Clinical Chemistry, Bidirectional ASTM/ISO):** [diasys-r910.md](./references/diasys-r910.md)
 - **SD Biosensor STANDARD F200 (Immunoassay/FIA, HL7 v2.6 MLLP):** [sdbiosensor-f200.md](./references/sdbiosensor-f200.md)
 - **Mindray UA-600 / UA-600T (Urinalysis, RS-232 Raw ASCII):** [mindray-ua600.md](./references/mindray-ua600.md)
+- **Mindray BC-20s / BC-30s (3-Part Hematology, Bidirectional HL7 v2.3.1 MLLP):** [mindray-bc20s-30s.md](./references/mindray-bc20s-30s.md)
 - **Target LIS (Base44 — LIS Lab Klinik Labkes PWK):** [base44-lis-labkes-pwk.md](./references/base44-lis-labkes-pwk.md)
 
 ## Adding a New Analyzer Checklist

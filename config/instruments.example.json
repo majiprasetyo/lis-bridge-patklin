@@ -76,6 +76,22 @@
       "options": {
         "idleTimeoutMs": 1200
       }
+    },
+    {
+      "id": "mindray-bc20s-30s-1",
+      "name": "Mindray BC-20s / BC-30s",
+      "driver": "mindray-bc20s-30s",
+      "enabled": true,
+      "transport": "tcp-server",
+      "host": "0.0.0.0",
+      "port": 5150,
+      "options": {
+        "receivingApp": "LIS-BRIDGE",
+        "receivingFacility": "PATKLIN",
+        "ignoreHeartbeatByte": true,
+        "defaultBloodMode": "W",
+        "defaultTestMode": "CBC+DIFF"
+      }
     }
   ]
 }

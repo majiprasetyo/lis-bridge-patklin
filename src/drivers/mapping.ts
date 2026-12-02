@@ -43,11 +43,19 @@ export function applyUnitConversion(
     return { value, unit: entry?.targetUnit ?? unit };
   }
 
-  // If unit guard is specified (e.g. "10*3/uL"), only multiply when raw unit matches
+  // If unit guard is specified (e.g. "10*3" or ["10*9/L", "10*3/uL"] or exact "g/L"), only multiply when raw unit matches
   if (entry.applyMultiplierIfUnitMatches) {
     const rawUnit = (unit ?? '').trim().toLowerCase();
-    const guard = entry.applyMultiplierIfUnitMatches.trim().toLowerCase();
-    if (!rawUnit || !rawUnit.includes(guard)) {
+    const guards = (
+      Array.isArray(entry.applyMultiplierIfUnitMatches)
+        ? entry.applyMultiplierIfUnitMatches
+        : [entry.applyMultiplierIfUnitMatches]
+    ).map((g) => g.trim().toLowerCase());
+
+    const matched = entry.exactUnitMatch
+      ? guards.some((g) => rawUnit === g)
+      : guards.some((g) => rawUnit.includes(g));
+    if (!rawUnit || !matched) {
       return { value, unit: unit ?? entry.targetUnit };
     }
   }

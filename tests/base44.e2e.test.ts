@@ -5,6 +5,11 @@ import { LisBridgeApp } from '../src/bridge.ts';
 import { loadTestMappings } from '../src/config.ts';
 import type { AppConfig } from '../src/types.ts';
 import { runDiasysR910IdeeQuery } from '../simulators/sim-diasys-r910.ts';
+import {
+  buildSampleMindrayBc20s30sOrm,
+  buildSampleMindrayBc20s30sOru,
+  sendMindrayBc20s30sMessage,
+} from '../simulators/sim-mindray-bc20s-30s.ts';
 import { sendAstmSession } from '../simulators/sim-sysmex-xn330.ts';
 
 async function waitFor(predicate: () => boolean, timeoutMs = 4000): Promise<void> {
@@ -26,6 +31,14 @@ describe('Base44 LIS Labkes PWK Integration End-to-End', () => {
       jenis_spesimen: 'Serum',
       status: 'diterima',
     },
+    {
+      id: 'spec-2',
+      order_id: 'ord-2',
+      no_lab: 'LAB-2026-0002',
+      barcode: 'BC30-HEM-02',
+      jenis_spesimen: 'Darah EDTA',
+      status: 'diterima',
+    },
   ];
   const orders = [
     {
@@ -36,6 +49,16 @@ describe('Base44 LIS Labkes PWK Integration End-to-End', () => {
       tgl_lahir: '1990-03-11',
       jenis_kelamin: 'P',
       prioritas: 'cito',
+      status: 'diterima',
+    },
+    {
+      id: 'ord-2',
+      no_lab: 'LAB-2026-0002',
+      patient_id: 'pat-3002',
+      nama_pasien: 'BUDI SANTOSO',
+      tgl_lahir: '1982-01-23',
+      jenis_kelamin: 'L',
+      prioritas: 'rutin',
       status: 'diterima',
     },
   ];
@@ -60,6 +83,36 @@ describe('Base44 LIS Labkes PWK Integration End-to-End', () => {
       jenis_spesimen: 'Serum',
       status: 'menunggu',
     },
+    {
+      id: 'oi-hb',
+      order_id: 'ord-2',
+      no_lab: 'LAB-2026-0002',
+      test_kode: 'HB',
+      test_nama: 'Hemoglobin',
+      bagian: 'Hematologi',
+      jenis_spesimen: 'Darah EDTA',
+      status: 'menunggu',
+    },
+    {
+      id: 'oi-leu',
+      order_id: 'ord-2',
+      no_lab: 'LAB-2026-0002',
+      test_kode: 'LEU',
+      test_nama: 'Leukosit',
+      bagian: 'Hematologi',
+      jenis_spesimen: 'Darah EDTA',
+      status: 'menunggu',
+    },
+    {
+      id: 'oi-lim',
+      order_id: 'ord-2',
+      no_lab: 'LAB-2026-0002',
+      test_kode: 'DIFF-LIM',
+      test_nama: 'Limfosit',
+      bagian: 'Hematologi',
+      jenis_spesimen: 'Darah EDTA',
+      status: 'menunggu',
+    },
   ];
   const results: Array<Record<string, unknown>> = [
     // Pre-existing validated result for KREA -> must NEVER be overwritten by bridge!
@@ -78,6 +131,7 @@ describe('Base44 LIS Labkes PWK Integration End-to-End', () => {
   let mockPort = 0;
   let app: LisBridgeApp;
   const r910Port = 17669;
+  const bc20sPort = 17150;
 
   before(async () => {
     mockBase44 = http.createServer(async (req, res) => {
@@ -182,6 +236,15 @@ describe('Base44 LIS Labkes PWK Integration End-to-End', () => {
             instrumentIdentifier: 'DiasysTech^R910^280001',
           },
         },
+        {
+          id: 'mindray-bc20s-30s-1',
+          name: 'Mindray BC-20s / BC-30s',
+          driver: 'mindray-bc20s-30s',
+          enabled: true,
+          transport: 'tcp-server',
+          host: '127.0.0.1',
+          port: bc20sPort,
+        },
       ],
     };
 
@@ -232,5 +295,40 @@ describe('Base44 LIS Labkes PWK Integration End-to-End', () => {
     // OrderItem & Order statuses advanced to 'diperiksa'
     assert.equal(orderItems.find((oi) => oi.id === 'oi-gdp')?.status, 'diperiksa');
     assert.equal(orders[0].status, 'diperiksa');
+  });
+
+  it('handles Mindray BC-20s/30s Base44 ORM->ORR worklist and ORU->Result with g/L conversion and tilde flags (H~N/L~N)', async () => {
+    // 1. Worklist query ORM^O01 -> bridge fetches Base44 Order demographics and replies ORR^O02
+    const orr = await sendMindrayBc20s30sMessage(
+      '127.0.0.1',
+      bc20sPort,
+      buildSampleMindrayBc20s30sOrm('BC30-HEM-02', '101')
+    );
+    assert.match(orr, /\|ORR\^O02\|/);
+    assert.match(orr, /MSA\|AA\|101/);
+    assert.match(orr, /pat-3002\^\^\^\^MR/);
+    assert.match(orr, /ORC\|AF\|BC30-HEM-02/);
+    assert.match(orr, /OBR\|1\|BC30-HEM-02\|\|00001\^Automated Count\^99MRC/);
+
+    // 2. Result ORU^R01 -> HGB 96 g/L (L~N) => HB 9.6 (flag 'L'), WBC 5.2 10*9/L => LEU 5200 (flag 'N'), LYM% 42.4 (H~N) => DIFF-LIM 42.4 (flag 'H')
+    const ack = await sendMindrayBc20s30sMessage(
+      '127.0.0.1',
+      bc20sPort,
+      buildSampleMindrayBc20s30sOru('BC30-HEM-02', '102')
+    );
+    assert.match(ack, /MSA\|AA\|102/);
+
+    await waitFor(() => results.some((r) => r.order_id === 'ord-2' && r.test_kode === 'HB'));
+
+    const hb = results.find((r) => r.order_id === 'ord-2' && r.test_kode === 'HB');
+    const leu = results.find((r) => r.order_id === 'ord-2' && r.test_kode === 'LEU');
+    const lim = results.find((r) => r.order_id === 'ord-2' && r.test_kode === 'DIFF-LIM');
+    assert.equal(hb?.nilai_angka, 9.6);
+    assert.equal(hb?.flag, 'L'); // L~N -> L
+    assert.equal(leu?.nilai_angka, 5200);
+    assert.equal(leu?.flag, 'N');
+    assert.equal(lim?.nilai_angka, 42.4);
+    assert.equal(lim?.flag, 'H'); // H~N -> H
+    assert.equal(orders.find((o) => o.id === 'ord-2')?.status, 'diperiksa');
   });
 });

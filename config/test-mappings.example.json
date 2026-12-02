@@ -123,5 +123,76 @@
     "SG": { "lisCode": "U-BJ", "name": "Berat Jenis", "loinc": "5811-5" },
     "KET": { "lisCode": "U-KET", "name": "Keton", "loinc": "5797-6" },
     "BIL": { "lisCode": "U-BIL", "name": "Bilirubin Urine", "loinc": "5770-3" }
+  },
+  "mindray-bc20s-30s": {
+    "WBC": {
+      "lisCode": "LEU",
+      "name": "Leukosit",
+      "loinc": "6690-2",
+      "multiplier": 1000,
+      "applyMultiplierIfUnitMatches": ["10*9", "10*3"],
+      "targetUnit": "/mm3",
+      "decimals": 0
+    },
+    "RBC": {
+      "lisCode": "ERI",
+      "name": "Eritrosit",
+      "loinc": "789-8",
+      "targetUnit": "juta/mm3"
+    },
+    "HGB": {
+      "lisCode": "HB",
+      "name": "Hemoglobin",
+      "loinc": "718-7",
+      "multiplier": 0.1,
+      "applyMultiplierIfUnitMatches": "g/L",
+      "exactUnitMatch": true,
+      "targetUnit": "g/dL",
+      "decimals": 1
+    },
+    "HCT": {
+      "lisCode": "HT",
+      "name": "Hematokrit",
+      "loinc": "4544-3",
+      "targetUnit": "%"
+    },
+    "PLT": {
+      "lisCode": "TROM",
+      "name": "Trombosit",
+      "loinc": "777-3",
+      "multiplier": 1000,
+      "applyMultiplierIfUnitMatches": ["10*9", "10*3"],
+      "targetUnit": "/mm3",
+      "decimals": 0
+    },
+    "MCV": { "lisCode": "MCV", "name": "MCV", "loinc": "787-2", "targetUnit": "fL" },
+    "MCH": { "lisCode": "MCH", "name": "MCH", "loinc": "785-6", "targetUnit": "pg" },
+    "MCHC": {
+      "lisCode": "MCHC",
+      "name": "MCHC",
+      "loinc": "786-4",
+      "multiplier": 0.1,
+      "applyMultiplierIfUnitMatches": "g/L",
+      "exactUnitMatch": true,
+      "targetUnit": "g/dL",
+      "decimals": 1
+    },
+    "LYM%": { "lisCode": "DIFF-LIM", "name": "Limfosit", "loinc": "736-9", "targetUnit": "%" },
+    "MID%": { "lisCode": "MID%", "name": "Mid Cells %", "targetUnit": "%" },
+    "GRAN%": { "lisCode": "GRAN%", "name": "Granulosit %", "targetUnit": "%" },
+    "BAS%": { "lisCode": "DIFF-BAS", "name": "Basofil", "loinc": "706-2", "targetUnit": "%" },
+    "EOS%": { "lisCode": "DIFF-EOS", "name": "Eosinofil", "loinc": "713-8", "targetUnit": "%" },
+    "NEU%": { "lisCode": "DIFF-NEU", "name": "Neutrofil Segmen", "loinc": "770-8", "targetUnit": "%" },
+    "MON%": { "lisCode": "DIFF-MON", "name": "Monosit", "loinc": "5905-5", "targetUnit": "%" },
+    "LYM#": { "lisCode": "LYM#", "name": "Limfosit Absolut", "loinc": "731-0", "targetUnit": "10*9/L" },
+    "MID#": { "lisCode": "MID#", "name": "Mid Cells Absolut", "targetUnit": "10*9/L" },
+    "GRAN#": { "lisCode": "GRAN#", "name": "Granulosit Absolut", "targetUnit": "10*9/L" },
+    "RDW-CV": { "lisCode": "RDW-CV", "name": "RDW-CV", "loinc": "788-0", "targetUnit": "%" },
+    "RDW-SD": { "lisCode": "RDW-SD", "name": "RDW-SD", "loinc": "21000-5", "targetUnit": "fL" },
+    "MPV": { "lisCode": "MPV", "name": "MPV", "loinc": "32623-1", "targetUnit": "fL" },
+    "PDW": { "lisCode": "PDW", "name": "PDW", "loinc": "32207-3" },
+    "PCT": { "lisCode": "PCT", "name": "Plateletcrit (PCT)", "targetUnit": "%" },
+    "PLCC": { "lisCode": "PLCC", "name": "P-LCC", "targetUnit": "10*9/L" },
+    "PLCR": { "lisCode": "PLCR", "name": "P-LCR", "targetUnit": "%" }
   }
 }

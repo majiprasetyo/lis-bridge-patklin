@@ -2,7 +2,8 @@ export type DriverType =
   | 'sysmex-xn330'
   | 'diasys-r910'
   | 'sdbiosensor-f200'
-  | 'mindray-ua600';
+  | 'mindray-ua600'
+  | 'mindray-bc20s-30s';
 
 export type TransportType = 'tcp-server' | 'tcp-client' | 'serial';
 
@@ -56,7 +57,8 @@ export interface TestMappingEntry {
   name: string;
   loinc?: string;
   multiplier?: number;
-  applyMultiplierIfUnitMatches?: string;
+  applyMultiplierIfUnitMatches?: string | string[];
+  exactUnitMatch?: boolean;
   targetUnit?: string;
   decimals?: number;
 }

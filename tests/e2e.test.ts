@@ -5,6 +5,11 @@ import { LisBridgeApp } from '../src/bridge.ts';
 import { loadTestMappings } from '../src/config.ts';
 import type { AppConfig, NormalizedLabMessage } from '../src/types.ts';
 import { runDiasysR910IdeeQuery } from '../simulators/sim-diasys-r910.ts';
+import {
+  buildSampleMindrayBc20s30sOrm,
+  buildSampleMindrayBc20s30sOru,
+  sendMindrayBc20s30sMessage,
+} from '../simulators/sim-mindray-bc20s-30s.ts';
 import { sendMindrayUa600Tcp } from '../simulators/sim-mindray-ua600.ts';
 import { sendHl7MllpMessage } from '../simulators/sim-sdbiosensor-f200.ts';
 import { sendAstmSession } from '../simulators/sim-sysmex-xn330.ts';
@@ -18,7 +23,7 @@ async function waitFor(predicate: () => boolean, timeoutMs = 4000): Promise<void
   throw new Error(`Condition not met within ${timeoutMs}ms`);
 }
 
-describe('LIS Bridge Patklin End-to-End (4 Analyzers)', () => {
+describe('LIS Bridge Patklin End-to-End (5 Analyzers)', () => {
   const receivedByLis: NormalizedLabMessage[] = [];
   let mockLisServer: http.Server;
   let mockLisPort = 0;
@@ -26,6 +31,7 @@ describe('LIS Bridge Patklin End-to-End (4 Analyzers)', () => {
 
   const ports = {
     xn330: 15100,
+    bc20s: 15150,
     r910: 16669,
     f200: 15200,
     ua600: 15300,
@@ -57,6 +63,22 @@ describe('LIS Bridge Patklin End-to-End (4 Analyzers)', () => {
             sampleType: 'S',
             priority: 'R',
             tests: ['GLU', 'CRE', 'AST'],
+          })
+        );
+        return;
+      }
+
+      if (req.method === 'GET' && req.url === '/api/lis/orders/LAB-BC30-001') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            sampleId: 'LAB-BC30-001',
+            patientId: 'RM-3001',
+            patientLastName: 'SANTOSO',
+            patientFirstName: 'BUDI',
+            patientDob: '19820123',
+            patientGender: 'M',
+            tests: [],
           })
         );
         return;
@@ -127,6 +149,20 @@ describe('LIS Bridge Patklin End-to-End (4 Analyzers)', () => {
           transport: 'tcp-server',
           host: '127.0.0.1',
           port: ports.ua600,
+        },
+        {
+          id: 'mindray-bc20s-30s-1',
+          name: 'Mindray BC-20s / BC-30s',
+          driver: 'mindray-bc20s-30s',
+          enabled: true,
+          transport: 'tcp-server',
+          host: '127.0.0.1',
+          port: ports.bc20s,
+          options: {
+            receivingApp: 'LIS-BRIDGE',
+            receivingFacility: 'PATKLIN',
+            ignoreHeartbeatByte: true,
+          },
         },
       ],
     };
@@ -257,5 +293,60 @@ describe('LIS Bridge Patklin End-to-End (4 Analyzers)', () => {
     assert.equal(pro.lisCode, 'U-PROT');
     assert.equal(pro.abnormalFlag, 'A');
     assert.equal(pro.unit, 'mg/dL');
+  });
+
+  it('5. Mindray BC-20s/BC-30s: ignores 0x02 heartbeat, answers ORM->ORR, echoes QC ACK, converts g/L & 10*9/L', async () => {
+    // 1. Bidirectional ORM^O01 preceded by 0x02 heartbeat
+    const orr = await sendMindrayBc20s30sMessage(
+      '127.0.0.1',
+      ports.bc20s,
+      buildSampleMindrayBc20s30sOrm('LAB-BC30-001', '77'),
+      { sendHeartbeatBefore: true }
+    );
+    assert.match(orr, /\|ORR\^O02\|/);
+    assert.match(orr, /MSA\|AA\|77/);
+    assert.match(orr, /ORC\|AF\|LAB-BC30-001/);
+    assert.match(orr, /OBR\|1\|LAB-BC30-001\|\|00001\^Automated Count\^99MRC/);
+    assert.match(orr, /RM-3001\^\^\^\^MR/);
+
+    // Heartbeat 0x02 must NOT pollute raw_logs
+    const bcRawLogs = app.store.listRawLogs(50, 'mindray-bc20s-30s-1');
+    assert.equal(bcRawLogs.some((l) => l.hex_preview === '02'), false);
+
+    // 2. QC ORU^R01 -> ACK must mirror MSH-11 = Q, and QC is NOT forwarded to LIS
+    const qcOru = [
+      'MSH|^~\\&|Mindray|BC-30s|||20261202102000||ORU^R01|91|Q|2.3.1||||||UNICODE',
+      'PID|1||LOT-BC30^^^^MR',
+      'OBR|1||QC-BC30-01|00003^LJ QCR^99MRC',
+      'OBX|1|NM|6690-2^WBC^LN||7.0|10*9/L||N|||F',
+    ].join('\r');
+    const qcAck = await sendMindrayBc20s30sMessage('127.0.0.1', ports.bc20s, qcOru);
+    assert.match(qcAck, /\|ACK\^R01\|[^|]+\|Q\|2\.3\.1\|\|\|\|\|\|UNICODE/);
+    assert.match(qcAck, /MSA\|AA\|91/);
+
+    // 3. Patient ORU^R01 -> ACK MSH-11 = P, converted & forwarded to LIS
+    const sampleAck = await sendMindrayBc20s30sMessage(
+      '127.0.0.1',
+      ports.bc20s,
+      buildSampleMindrayBc20s30sOru('LAB-BC30-001', '92')
+    );
+    assert.match(sampleAck, /\|ACK\^R01\|[^|]+\|P\|2\.3\.1\|\|\|\|\|\|UNICODE/);
+    assert.match(sampleAck, /MSA\|AA\|92/);
+
+    await waitFor(() => receivedByLis.some((m) => m.sampleId === 'LAB-BC30-001'));
+    await new Promise((r) => setTimeout(r, 120));
+
+    const msg = receivedByLis.find((m) => m.sampleId === 'LAB-BC30-001');
+    assert.ok(msg);
+    assert.equal(msg.driver, 'mindray-bc20s-30s');
+    assert.equal(msg.isQc, false);
+    assert.equal(msg.items.find((i) => i.lisCode === 'LEU')?.value, '5200');
+    assert.equal(msg.items.find((i) => i.lisCode === 'HB')?.value, '9.6');
+    assert.equal(msg.items.find((i) => i.lisCode === 'TROM')?.value, '235000');
+    assert.equal(msg.items.find((i) => i.lisCode === 'DIFF-LIM')?.abnormalFlag, 'H~N');
+    assert.equal(msg.deviceMetadata.histogramsSkipped, '1');
+
+    // QC was NOT forwarded to LIS
+    assert.equal(receivedByLis.some((m) => m.sampleId === 'QC-BC30-01'), false);
   });
 });

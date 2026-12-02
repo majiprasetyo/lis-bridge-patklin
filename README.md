@@ -6,7 +6,8 @@ Middleware lokal berbasis **Node.js 24 + TypeScript (native execution) + SQLite 
 
 | Alat | Bidang | Transport | Protokol | Arah |
 | :--- | :--- | :--- | :--- | :--- |
-| **Sysmex XN-330** | Hematologi | TCP/IP | ASTM E1381/E1394 (`XN-L ASTM`) | Unidirectional + Filter QC |
+| **Sysmex XN-330** | Hematologi (5-Part) | TCP/IP | ASTM E1381/E1394 (`XN-L ASTM`) | Unidirectional + Filter QC |
+| **Mindray BC-20s / BC-30s** | Hematologi (3-Part) | TCP/IP | HL7 v2.3.1 over MLLP (`UNICODE`) | **Bidirectional** (`ORM^O01`/`ORR^O02` + `ORU^R01` + Filter QC) |
 | **DiaSys respons®910** | Kimia Klinik | TCP/IP (Server/Client) | ASTM E1381/E1394 (`ASTM/ISO`) | **Bidirectional** (IDEE Host Query + Result) |
 | **SD Biosensor STANDARD F200** | Imunologi / FIA | TCP/IP | HL7 v2.6 (IHE PCD-01) over MLLP | Unidirectional + Auto ACK |
 | **Mindray UA-600 / UA-600T** | Urinalisis | RS-232C (`serialport`) / RS232-to-TCP | Raw ASCII Stream (`STX`…`ETX`) | Unidirectional (11 param U-11) |
@@ -18,8 +19,8 @@ Middleware lokal berbasis **Node.js 24 + TypeScript (native execution) + SQLite 
 Prasyarat: **Node.js v24+** (sudah termasuk `node:sqlite` dan native TypeScript runner—tidak perlu build step).
 
 ```powershell
-# 1. Jalankan automated test seluruh 4 alat (ASTM, Bidirectional IDEE, HL7 MLLP, ASCII)
-node --test tests/e2e.test.ts
+# 1. Jalankan automated test seluruh 5 alat (ASTM, Bidirectional IDEE, HL7 MLLP, Bidirectional BC-20s/30s, ASCII)
+node --test tests/unit.test.ts tests/e2e.test.ts tests/base44.e2e.test.ts
 
 # 2. Jalankan aplikasi bridging + dashboard web (http://localhost:3000)
 node src/index.ts
@@ -29,6 +30,7 @@ Buka browser ke `http://localhost:3000`, lalu coba kirim data simulasi dari term
 
 ```powershell
 node simulators/sim-sysmex-xn330.ts LAB-HEM-001
+node simulators/sim-mindray-bc20s-30s.ts LAB-BC30-001
 node simulators/sim-diasys-r910.ts 0042250371
 node simulators/sim-sdbiosensor-f200.ts LAB-IMU-200
 node simulators/sim-mindray-ua600.ts LAB-URN-600
@@ -71,7 +73,7 @@ File rahasia/lokal (`data/*.db`, `config/instruments.json`, `config/test-mapping
    npm install serialport
    ```
    Lalu ubah `transport` Mindray UA-600 di `config/instruments.json` menjadi `"serial"` dan sesuaikan `"path": "COM3"` serta `"baudRate"`.
-5. Buka Windows Firewall untuk port TCP alat (`5100`, `6669`, `5200`, `5300`) dan port dashboard (`3000`).
+5. Buka Windows Firewall untuk port TCP alat (`5100`, `5150`, `6669`, `5200`, `5300`) dan port dashboard (`3000`).
 6. Jalankan aplikasi (atau jadikan Windows Service otomatis saat PC menyala menggunakan **NSSM** / **PM2**):
    ```powershell
    node src/index.ts

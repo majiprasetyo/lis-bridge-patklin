@@ -3,6 +3,10 @@ import {
   buildDiasysR910OrderResponse,
   parseDiasysR910Message,
 } from './drivers/diasys-r910.ts';
+import {
+  buildMindrayBc20s30sOrrResponse,
+  parseMindrayBc20s30sMessage,
+} from './drivers/mindray-bc20s-30s.ts';
 import { parseMindrayUa600Block } from './drivers/mindray-ua600.ts';
 import { parseSdBiosensorF200Message } from './drivers/sdbiosensor-f200.ts';
 import { parseSysmexXn330Message } from './drivers/sysmex-xn330.ts';
@@ -83,7 +87,7 @@ export class LisBridgeApp {
 
       if (inst.driver === 'sysmex-xn330' || inst.driver === 'diasys-r910') {
         await this.startAstmInstrument(inst);
-      } else if (inst.driver === 'sdbiosensor-f200') {
+      } else if (inst.driver === 'sdbiosensor-f200' || inst.driver === 'mindray-bc20s-30s') {
         await this.startHl7Instrument(inst);
       } else if (inst.driver === 'mindray-ua600') {
         await this.startAsciiInstrument(inst);
@@ -158,9 +162,10 @@ export class LisBridgeApp {
     const engine = new Hl7MllpEngine({
       instrumentId: inst.id,
       host: inst.host ?? '0.0.0.0',
-      port: inst.port ?? 5200,
+      port: inst.port ?? (inst.driver === 'mindray-bc20s-30s' ? 5150 : 5200),
       receivingApp: String(inst.options?.receivingApp ?? 'LIS-BRIDGE'),
       receivingFacility: String(inst.options?.receivingFacility ?? 'PATKLIN'),
+      ignoreHeartbeatByte: inst.options?.ignoreHeartbeatByte !== false,
       onRaw: (direction, data) => {
         this.store.logRaw(inst.id, direction, 'HL7-MLLP', data);
         this.updateStatus(inst.id, { lastActivityAt: new Date().toISOString() });
@@ -172,12 +177,29 @@ export class LisBridgeApp {
         });
       },
       onMessage: async (hl7) => {
-        const rawLogId = this.store.logRaw(inst.id, 'IN', 'HL7-ORU', hl7.raw);
+        const msgTag = hl7.messageType.toUpperCase().startsWith('ORM') ? 'HL7-ORM' : 'HL7-ORU';
+        const rawLogId = this.store.logRaw(inst.id, 'IN', msgTag, hl7.raw);
         const cur = this.statuses.get(inst.id);
         this.updateStatus(inst.id, {
           lastActivityAt: new Date().toISOString(),
           messagesReceived: (cur?.messagesReceived ?? 0) + 1,
         });
+
+        if (inst.driver === 'mindray-bc20s-30s') {
+          const outcome = parseMindrayBc20s30sMessage(hl7, inst, this.mappings);
+          if (outcome.kind === 'query' && outcome.querySampleId) {
+            const order = await this.forwarder.lookupOrderForSample(outcome.querySampleId, inst.driver);
+            const orrReply = buildMindrayBc20s30sOrrResponse(hl7, order, outcome.querySampleId, inst);
+            this.store.logRaw(inst.id, 'OUT', 'HL7-ORR', orrReply);
+            return orrReply;
+          }
+          if (outcome.kind === 'result' && outcome.result) {
+            outcome.result.rawLogId = rawLogId;
+            await this.forwarder.enqueueAndTrySend(outcome.result);
+          }
+          return;
+        }
+
         const parsed = parseSdBiosensorF200Message(hl7, inst, this.mappings);
         if (parsed) {
           parsed.rawLogId = rawLogId;

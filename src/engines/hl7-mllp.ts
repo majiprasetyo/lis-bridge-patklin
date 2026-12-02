@@ -4,6 +4,7 @@ export const MLLP = {
   VT: 0x0b, // Start block
   FS: 0x1c, // End block byte 1
   CR: 0x0d, // End block byte 2
+  HEARTBEAT_STX: 0x02, // Mindray BC-20s/30s 3-second heartbeat byte
 } as const;
 
 export interface Hl7Segment {
@@ -18,9 +19,11 @@ export interface ParsedHl7Message {
   segments: Hl7Segment[];
   messageControlId: string;
   messageType: string;
+  processingId: string;
   sendingApp: string;
   sendingFacility: string;
   version: string;
+  characterSet: string;
 }
 
 export function parseHl7Message(rawMessage: string): ParsedHl7Message {
@@ -49,7 +52,9 @@ export function parseHl7Message(rawMessage: string): ParsedHl7Message {
     sendingFacility: msh?.fields[4] ?? '',
     messageType: msh?.fields[9] ?? '',
     messageControlId: msh?.fields[10] ?? String(Date.now()),
+    processingId: msh?.fields[11] ?? 'P',
     version: msh?.fields[12] ?? '2.6',
+    characterSet: msh?.fields[18] ?? '',
   };
 }
 
@@ -70,23 +75,30 @@ export function buildHl7Ack(
     String(now.getSeconds()).padStart(2, '0'),
   ].join('');
 
-  const msh = [
+  const is231 = (incoming.version ?? '').startsWith('2.3');
+  const mshFields = [
     'MSH',
     incoming.encodingChars || '^~\\&',
     receivingApp,
     receivingFacility,
-    incoming.sendingApp || 'ANALYZER',
+    incoming.sendingApp || '',
     incoming.sendingFacility || '',
     ts,
     '',
-    'ACK^R01^ACK',
+    is231 ? 'ACK^R01' : 'ACK^R01^ACK',
     `ACK${ts}`,
-    'P',
+    incoming.processingId || 'P', // Mindray BC-20s/30s requires 'Q' mirrored for QC ACK!
     incoming.version || '2.6',
-  ].join('|');
+  ];
+  if (incoming.characterSet) {
+    while (mshFields.length < 17) mshFields.push('');
+    mshFields.push(incoming.characterSet);
+  }
 
-  const msa = ['MSA', ackCode, incoming.messageControlId, textMessage].join('|');
-  return `${msh}\r${msa}\r`;
+  const msa = is231
+    ? ['MSA', ackCode, incoming.messageControlId].join('|')
+    : ['MSA', ackCode, incoming.messageControlId, textMessage].join('|');
+  return `${mshFields.join('|')}\r${msa}\r`;
 }
 
 export function wrapMllp(hl7Message: string): Buffer {
@@ -103,8 +115,13 @@ export interface Hl7MllpEngineOptions {
   port: number;
   receivingApp?: string;
   receivingFacility?: string;
+  ignoreHeartbeatByte?: boolean;
   onRaw?: (direction: 'IN' | 'OUT', data: Buffer) => void;
-  onMessage: (msg: ParsedHl7Message) => Promise<void> | void;
+  /**
+   * Optional return value: if a non-empty HL7 string is returned (e.g. ORR^O02 for ORM^O01),
+   * it will be wrapped in MLLP and sent instead of the default ACK^R01.
+   */
+  onMessage: (msg: ParsedHl7Message) => Promise<string | void> | string | void;
   onStateChange?: (state: 'listening' | 'connected' | 'disconnected' | 'error', detail?: string) => void;
 }
 
@@ -145,6 +162,16 @@ export class Hl7MllpEngine {
     let rxBuffer: Buffer = Buffer.alloc(0);
 
     socket.on('data', (chunk: Buffer) => {
+      // Silently ignore standalone 0x02 heartbeat bytes (Mindray BC-20s/30s sends 0x02 every 3s)
+      if (
+        this.opts.ignoreHeartbeatByte !== false &&
+        rxBuffer.length === 0 &&
+        chunk.length > 0 &&
+        chunk.every((b) => b === MLLP.HEARTBEAT_STX)
+      ) {
+        return;
+      }
+
       this.opts.onRaw?.('IN', chunk);
       rxBuffer = Buffer.concat([rxBuffer, chunk]);
 
@@ -182,15 +209,18 @@ export class Hl7MllpEngine {
   private async processMessage(socket: net.Socket, rawMsg: string): Promise<void> {
     const parsed = parseHl7Message(rawMsg);
     try {
-      await this.opts.onMessage(parsed);
-      const ack = buildHl7Ack(
-        parsed,
-        'AA',
-        'Message Accepted',
-        this.opts.receivingApp,
-        this.opts.receivingFacility
-      );
-      const framed = wrapMllp(ack);
+      const customReply = await this.opts.onMessage(parsed);
+      const replyText =
+        typeof customReply === 'string' && customReply.trim().length > 0
+          ? customReply
+          : buildHl7Ack(
+              parsed,
+              'AA',
+              'Message Accepted',
+              this.opts.receivingApp,
+              this.opts.receivingFacility
+            );
+      const framed = wrapMllp(replyText);
       this.opts.onRaw?.('OUT', framed);
       socket.write(framed);
     } catch (err) {

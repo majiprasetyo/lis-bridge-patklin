@@ -49,13 +49,24 @@ interface Base44Result {
 export type Base44Flag = 'N' | 'L' | 'H' | 'LL' | 'HH' | 'kritis';
 
 export function mapToBase44Flag(rawFlag?: string): Base44Flag {
-  const f = (rawFlag ?? '').trim().toUpperCase();
-  if (!f || f === 'N' || f === 'NEG') return 'N';
-  if (f === 'KRITIS' || f === 'CRITICAL' || f === 'PANIC') return 'kritis';
-  if (f === 'LL' || f === '<<') return 'LL';
-  if (f === 'HH' || f === '>>') return 'HH';
-  if (f === 'L' || f === '<') return 'L';
-  if (f === 'H' || f === '>' || f === 'A' || f === 'POS' || f === '*') return 'H';
+  const raw = (rawFlag ?? '').trim().toUpperCase();
+  if (!raw) return 'N';
+  // Mindray BC-20s/30s combines flags with '~', e.g. 'H~N', 'L~A', 'H~A'
+  const tokens = raw.split('~').map((t) => t.trim()).filter(Boolean);
+  for (const f of tokens) {
+    if (f === 'KRITIS' || f === 'CRITICAL' || f === 'PANIC') return 'kritis';
+  }
+  for (const f of tokens) {
+    if (f === 'LL' || f === '<<') return 'LL';
+    if (f === 'HH' || f === '>>') return 'HH';
+  }
+  for (const f of tokens) {
+    if (f === 'L' || f === '<') return 'L';
+    if (f === 'H' || f === '>') return 'H';
+  }
+  for (const f of tokens) {
+    if (f === 'A' || f === 'POS' || f === '*') return 'H';
+  }
   return 'N';
 }
 
@@ -392,7 +403,9 @@ export class LisForwarder {
             instrumentTests.push(mappedCode);
           }
         }
-        if (instrumentTests.length === 0) return null;
+        // For DiaSys chemistry analyzers, skip if no mapped chemistry tests exist.
+        // For Hematology analyzers (Mindray BC-20s/30s ORM^O01), return patient demographics whenever Order exists.
+        if (instrumentTests.length === 0 && driver === 'diasys-r910') return null;
 
         const nameParts = (order.nama_pasien ?? '').trim().split(/\s+/);
         const lastName = nameParts.length > 1 ? nameParts[nameParts.length - 1] : nameParts[0] ?? '';

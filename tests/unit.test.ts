@@ -6,6 +6,10 @@ import {
   buildDiasysR910OrderResponse,
   parseDiasysR910Message,
 } from '../src/drivers/diasys-r910.ts';
+import {
+  buildMindrayBc20s30sOrrResponse,
+  parseMindrayBc20s30sMessage,
+} from '../src/drivers/mindray-bc20s-30s.ts';
 import { parseMindrayUa600Block } from '../src/drivers/mindray-ua600.ts';
 import { parseSdBiosensorF200Message } from '../src/drivers/sdbiosensor-f200.ts';
 import { parseSysmexXn330Message } from '../src/drivers/sysmex-xn330.ts';
@@ -203,5 +207,133 @@ describe('LIS Bridge Unit Tests (Protocol Parsers, Builders, SQLite Store)', () 
     store.markOutboxSent(outboxId);
     assert.equal(store.getSummaryStats().sentOutbox, 1);
     store.close();
+  });
+
+  it('Mindray BC-20s/30s driver handles HL7 v2.3.1 ORU^R01 unit conversion, QC ACK, histograms, and ORM->ORR', () => {
+    const inst: InstrumentConfig = {
+      id: 'mindray-bc20s-30s-1',
+      name: 'Mindray BC-20s / BC-30s',
+      driver: 'mindray-bc20s-30s',
+      enabled: true,
+      transport: 'tcp-server',
+      options: {
+        receivingApp: 'LIS-BRIDGE',
+        receivingFacility: 'PATKLIN',
+      },
+    };
+
+    // 1. Sample ORU^R01 with g/L, 10*9/L, H~N/L~N, ED histogram, and morphology flags
+    const sampleHl7 = parseHl7Message(
+      [
+        'MSH|^~\\&|Mindray|BC-30s|||20261202101704||ORU^R01|12|P|2.3.1||||||UNICODE',
+        'PID|1||RM-3001^^^^MR||^BUDI SANTOSO||19820123000000|Male',
+        'OBR|1||LAB-BC30-01|00001^Automated Count^99MRC||20261202101300|20261202101635|||||||||||||||HM||||||||OP01',
+        'OBX|1|IS|08002^Blood Mode^99MRC||W||||||F',
+        'OBX|2|ST|01001^Remark^99MRC||Cek ulang||||||F',
+        'OBX|3|NM|6690-2^WBC^LN||5.2|10*9/L|4.0-10.0|N|||F',
+        'OBX|4|NM|718-7^HGB^LN||96|g/L|120-160|L~N|||F',
+        'OBX|5|NM|786-4^MCHC^LN||330|g/L|320-360|N|||F',
+        'OBX|6|NM|777-3^PLT^LN||235|10*9/L|100-300|N|||F',
+        'OBX|7|NM|736-9^LYM%^LN||42.4|%|20.0-40.0|H~N|||F',
+        'OBX|8|NM|10029^ MID %^99MRC||12.5|%|3.0-15.0|N|||F',
+        'OBX|9|NM|10030^GRAN%^99MRC||45.1|%|50.0-70.0|L~N|||F',
+        'OBX|10|IS|12014^Anemia^99MRC||T||||||F',
+        'OBX|11|IS|12018^Thrombopenia^99MRC||F||||||F',
+        'OBX|12|NM|15004^WBC Histogram. Meta Length^99MRC||1||||||F',
+        'OBX|13|ED|15000^WBC Histogram. Binary^99MRC||^Application^Octer-stream^Base64^AAAA||||||F',
+      ].join('\r')
+    );
+
+    const parsed = parseMindrayBc20s30sMessage(sampleHl7, inst, mappings);
+    assert.equal(parsed.kind, 'result');
+    assert.ok(parsed.result);
+    assert.equal(parsed.result.isQc, false);
+    assert.equal(parsed.result.sampleId, 'LAB-BC30-01');
+    assert.equal(parsed.result.patientGender, 'M');
+    assert.equal(parsed.result.items.length, 7); // ED, 15004, metadata, and IS flags excluded
+    assert.equal(parsed.result.deviceMetadata.histogramsSkipped, '1');
+    assert.ok(parsed.result.comments.includes('Remark: Cek ulang'));
+    assert.ok(parsed.result.comments.includes('Flag: Anemia'));
+    assert.equal(parsed.result.comments.some((c) => c.includes('Thrombopenia')), false);
+
+    const wbc = parsed.result.items.find((i) => i.rawCode === 'WBC');
+    const hgb = parsed.result.items.find((i) => i.rawCode === 'HGB');
+    const mchc = parsed.result.items.find((i) => i.rawCode === 'MCHC');
+    const plt = parsed.result.items.find((i) => i.rawCode === 'PLT');
+    const lym = parsed.result.items.find((i) => i.rawCode === 'LYM%');
+    const mid = parsed.result.items.find((i) => i.rawCode === 'MID%');
+    assert.equal(wbc?.lisCode, 'LEU');
+    assert.equal(wbc?.value, '5200');
+    assert.equal(wbc?.unit, '/mm3');
+    assert.equal(hgb?.lisCode, 'HB');
+    assert.equal(hgb?.value, '9.6'); // 96 g/L -> 9.6 g/dL
+    assert.equal(hgb?.unit, 'g/dL');
+    assert.equal(hgb?.abnormalFlag, 'L~N');
+    assert.equal(mchc?.value, '33.0'); // 330 g/L -> 33.0 g/dL
+    assert.equal(plt?.lisCode, 'TROM');
+    assert.equal(plt?.value, '235000');
+    assert.equal(lym?.lisCode, 'DIFF-LIM');
+    assert.equal(mid?.lisCode, 'MID%');
+
+    // Verify exactUnitMatch: HGB already in g/dL MUST NOT be divided by 10!
+    const hgbGdlHl7 = parseHl7Message(
+      [
+        'MSH|^~\\&|Mindray|BC-30s|||20261202101704||ORU^R01|13|P|2.3.1||||||UNICODE',
+        'OBR|1||LAB-BC30-02|00001^Automated Count^99MRC',
+        'OBX|1|NM|718-7^HGB^LN||14.2|g/dL|12.0-16.0|N|||F',
+      ].join('\r')
+    );
+    const parsedGdl = parseMindrayBc20s30sMessage(hgbGdlHl7, inst, mappings);
+    assert.equal(parsedGdl.result?.items[0].value, '14.2');
+    assert.equal(parsedGdl.result?.items[0].unit, 'g/dL');
+
+    // 2. QC ORU^R01 (MSH-11 = Q) -> ACK MUST mirror MSH-11 = Q and MSH-18 = UNICODE
+    const qcHl7 = parseHl7Message(
+      [
+        'MSH|^~\\&|Mindray|BC-30s|||20261202102000||ORU^R01|88|Q|2.3.1||||||UNICODE',
+        'PID|1||LOT-2611^^^^MR',
+        'OBR|1||QC-FILE-01|00003^LJ QCR^99MRC',
+        'OBX|1|NM|6690-2^WBC^LN||7.1|10*9/L||N|||F',
+      ].join('\r')
+    );
+    const qcParsed = parseMindrayBc20s30sMessage(qcHl7, inst, mappings);
+    assert.equal(qcParsed.result?.isQc, true);
+    const qcAck = buildHl7Ack(qcHl7, 'AA');
+    assert.match(qcAck, /\|ACK\^R01\|[^|]+\|Q\|2\.3\.1\|\|\|\|\|\|UNICODE/);
+    assert.match(qcAck, /MSA\|AA\|88/);
+
+    // 3. Bidirectional ORM^O01 -> ORR^O02 (ORC-2 and OBR-2 MUST match SampleID)
+    const ormHl7 = parseHl7Message(
+      [
+        'MSH|^~\\&|Mindray|BC-30s|||20261202102500||ORM^O01|60|P|2.3.1||||||UNICODE',
+        'ORC|RF||LAB-BC30-99||IP',
+      ].join('\r')
+    );
+    const ormOutcome = parseMindrayBc20s30sMessage(ormHl7, inst, mappings);
+    assert.equal(ormOutcome.kind, 'query');
+    assert.equal(ormOutcome.querySampleId, 'LAB-BC30-99');
+
+    const orr = buildMindrayBc20s30sOrrResponse(
+      ormHl7,
+      {
+        sampleId: 'LAB-BC30-99',
+        patientId: 'RM-9901',
+        patientLastName: 'SANTOSO',
+        patientFirstName: 'BUDI',
+        patientDob: '19820123',
+        patientGender: 'M',
+        tests: [],
+      },
+      'LAB-BC30-99',
+      inst
+    );
+    const parsedOrr = parseHl7Message(orr);
+    assert.equal(parsedOrr.messageType, 'ORR^O02');
+    assert.equal(parsedOrr.characterSet, 'UNICODE');
+    assert.equal(parsedOrr.segments.find((s) => s.name === 'MSA')?.fields[2], '60');
+    assert.equal(parsedOrr.segments.find((s) => s.name === 'ORC')?.fields[1], 'AF');
+    assert.equal(parsedOrr.segments.find((s) => s.name === 'ORC')?.fields[2], 'LAB-BC30-99');
+    assert.equal(parsedOrr.segments.find((s) => s.name === 'OBR')?.fields[2], 'LAB-BC30-99');
+    assert.equal(parsedOrr.segments.find((s) => s.name === 'OBR')?.fields[24], 'HM');
   });
 });
