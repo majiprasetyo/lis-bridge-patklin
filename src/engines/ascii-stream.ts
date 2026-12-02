@@ -94,7 +94,34 @@ export class AsciiStreamEngine {
         break;
       }
 
-      // Mode 2: Plain print-block without STX/ETX -> flush after idle timeout
+      // Mode 2: Mindray UA-600/600T Table 9.2 TAB-delimited frame ending with blank CRLF line
+      // Frame layout: Header (Date/Time/SampleID) -> blank line -> test rows (contain 0x09 TAB) -> trailing blank line
+      while (rxBuffer.indexOf(STX) === -1) {
+        const firstTab = rxBuffer.indexOf(0x09);
+        if (firstTab === -1) break;
+        const endCrlf = rxBuffer.indexOf(Buffer.from('\r\n\r\n', 'ascii'), firstTab);
+        const endLf = rxBuffer.indexOf(Buffer.from('\n\n', 'ascii'), firstTab);
+        let splitIdx = -1;
+        let delimLen = 0;
+        if (endCrlf !== -1 && (endLf === -1 || endCrlf <= endLf)) {
+          splitIdx = endCrlf;
+          delimLen = 4;
+        } else if (endLf !== -1) {
+          splitIdx = endLf;
+          delimLen = 2;
+        }
+        if (splitIdx === -1) break;
+
+        const block = rxBuffer.subarray(0, splitIdx);
+        rxBuffer = rxBuffer.subarray(splitIdx + delimLen);
+        if (idleTimer) {
+          clearTimeout(idleTimer);
+          idleTimer = null;
+        }
+        emitText(block);
+      }
+
+      // Mode 3: Plain print-block without STX/ETX or trailing blank line -> flush after idle timeout
       if (rxBuffer.length > 0) {
         scheduleIdleFlush();
       }

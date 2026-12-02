@@ -199,6 +199,40 @@ describe('LIS Bridge Unit Tests (Protocol Parsers, Builders, SQLite Store)', () 
     assert.equal(parsed.sampleId, 'LAB-URN-600');
     assert.equal(parsed.items.length, 11);
 
+    // Also verify Official Chapter 9 Table 9.2 TAB-delimited format (separate Date/Time/bare Sample ID, "+-" & "u")
+    const parsedTab = parseMindrayUa600Block(
+      [
+        '2026-12-02',
+        '14:35:08',
+        '007',
+        '',
+        'UBG\tNormal 3.2 umol/L',
+        'BIL\tNeg',
+        '*KET\t+- 5 mg/dL',
+        'BLO\tNeg',
+        '*PRO\t+2 100 mg/dL',
+        'NIT\tNeg',
+        '*LEU\t+1 70 Leu/uL',
+        'GLU\tNeg',
+        'SG\t1.020',
+        'pH\t6.0',
+      ].join('\r\n'),
+      inst,
+      mappings
+    );
+    assert.ok(parsedTab);
+    assert.equal(parsedTab.sampleId, '007');
+    assert.equal(parsedTab.items.length, 10);
+    assert.equal(parsedTab.deviceMetadata.measuredAt, '2026-12-02 14:35:08');
+    assert.equal(parsedTab.items[0].completedAt, '2026-12-02 14:35:08');
+    const ket = parsedTab.items.find((i) => i.rawCode === 'KET');
+    assert.equal(ket?.lisCode, 'U-KET');
+    assert.equal(ket?.value, '+- 5');
+    assert.equal(ket?.unit, 'mg/dL');
+    assert.equal(ket?.abnormalFlag, 'A');
+    const bld = parsedTab.items.find((i) => i.rawCode === 'BLD');
+    assert.equal(bld?.lisCode, 'U-BLD');
+
     const store = new BridgeStore(':memory:');
     const rawId = store.logRaw(inst.id, 'IN', 'ASCII-BLOCK', 'NO. LAB-URN-600');
     parsed.rawLogId = rawId;

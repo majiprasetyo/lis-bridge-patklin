@@ -71,7 +71,7 @@
         "baudRate": 9600,
         "dataBits": 8,
         "stopBits": 1,
-        "parity": "none"
+        "parity": "odd"
       },
       "options": {
         "idleTimeoutMs": 1200

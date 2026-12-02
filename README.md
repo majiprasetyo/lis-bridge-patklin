@@ -10,7 +10,7 @@ Middleware lokal berbasis **Node.js 24 + TypeScript (native execution) + SQLite 
 | **Mindray BC-20s / BC-30s** | Hematologi (3-Part) | TCP/IP | HL7 v2.3.1 over MLLP (`UNICODE`) | **Bidirectional** (`ORM^O01`/`ORR^O02` + `ORU^R01` + Filter QC) |
 | **DiaSys respons®910** | Kimia Klinik | TCP/IP (Server/Client) | ASTM E1381/E1394 (`ASTM/ISO`) | **Bidirectional** (IDEE Host Query + Result) |
 | **SD Biosensor STANDARD F200** | Imunologi / FIA | TCP/IP | HL7 v2.6 (IHE PCD-01) over MLLP | Unidirectional + Auto ACK |
-| **Mindray UA-600 / UA-600T** | Urinalisis | RS-232C (`serialport`) / RS232-to-TCP | Raw ASCII Stream (`STX`…`ETX`) | Unidirectional (11 param U-11) |
+| **Mindray UA-600 / UA-600T** | Urinalisis | RS-232C (`8-O-1` Odd, Null-Modem) / RS232-to-TCP | Raw ASCII TAB-delimited (Bab 9 Tabel 9.2) | Unidirectional (10–11 param U-11) |
 
 ---
 

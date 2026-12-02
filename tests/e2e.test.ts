@@ -10,7 +10,11 @@ import {
   buildSampleMindrayBc20s30sOru,
   sendMindrayBc20s30sMessage,
 } from '../simulators/sim-mindray-bc20s-30s.ts';
-import { sendMindrayUa600Tcp } from '../simulators/sim-mindray-ua600.ts';
+import {
+  buildUa600Table92Frame,
+  sendMindrayUa600RawTcp,
+  sendMindrayUa600Tcp,
+} from '../simulators/sim-mindray-ua600.ts';
 import { sendHl7MllpMessage } from '../simulators/sim-sdbiosensor-f200.ts';
 import { sendAstmSession } from '../simulators/sim-sysmex-xn330.ts';
 
@@ -293,6 +297,22 @@ describe('LIS Bridge Patklin End-to-End (5 Analyzers)', () => {
     assert.equal(pro.lisCode, 'U-PROT');
     assert.equal(pro.abnormalFlag, 'A');
     assert.equal(pro.unit, 'mg/dL');
+
+    // Also test Official Chapter 9 Table 9.2 raw TAB-delimited batch (2 back-to-back frames without STX/ETX)
+    const batch = buildUa600Table92Frame('URN-T92-A') + buildUa600Table92Frame('URN-T92-B');
+    await sendMindrayUa600RawTcp('127.0.0.1', ports.ua600, batch);
+
+    await waitFor(
+      () =>
+        receivedByLis.some((m) => m.sampleId === 'URN-T92-A') &&
+        receivedByLis.some((m) => m.sampleId === 'URN-T92-B')
+    );
+    const msgA = receivedByLis.find((m) => m.sampleId === 'URN-T92-A');
+    const msgB = receivedByLis.find((m) => m.sampleId === 'URN-T92-B');
+    assert.equal(msgA?.items.length, 11);
+    assert.equal(msgB?.items.length, 11);
+    assert.equal(msgA?.items.find((i) => i.rawCode === 'KET')?.value, '+- 5');
+    assert.equal(msgA?.deviceMetadata.measuredAt, '2026-12-02 09:50:10');
   });
 
   it('5. Mindray BC-20s/BC-30s: ignores 0x02 heartbeat, answers ORM->ORR, echoes QC ACK, converts g/L & 10*9/L', async () => {
