@@ -7,6 +7,7 @@ import type {
   NormalizedResultItem,
   TestMappingsConfig,
 } from '../types.ts';
+import { McuHajiAdapter } from './mcuhaji.ts';
 
 interface Base44Specimen {
   id: string;
@@ -100,6 +101,7 @@ export class LisForwarder {
   private cfg: LisConfig;
   private store: BridgeStore;
   private mappings: TestMappingsConfig;
+  private mcuHaji = new McuHajiAdapter();
   private timer: NodeJS.Timeout | null = null;
   private processing = false;
 
@@ -110,6 +112,9 @@ export class LisForwarder {
   }
 
   getActiveEndpointLabel(): string {
+    if (this.cfg.mode === 'mcuhaji') {
+      return `MCU Haji Base44 (${this.cfg.base44ApiBaseUrl ?? 'not-configured'})`;
+    }
     if (this.cfg.mode === 'base44') {
       return `Base44 (${this.cfg.base44ApiBaseUrl ?? 'not-configured'})`;
     }
@@ -339,7 +344,10 @@ export class LisForwarder {
 
   private async deliverOne(outboxId: number, currentAttempts: number, payloadJson: string): Promise<void> {
     try {
-      if (this.cfg.mode === 'base44') {
+      if (this.cfg.mode === 'mcuhaji') {
+        const msg = JSON.parse(payloadJson) as NormalizedLabMessage;
+        await this.mcuHaji.deliverMessage(this.cfg, msg, (url, init) => this.fetchJson(url, init));
+      } else if (this.cfg.mode === 'base44') {
         const msg = JSON.parse(payloadJson) as NormalizedLabMessage;
         await this.deliverToBase44(msg);
       } else {

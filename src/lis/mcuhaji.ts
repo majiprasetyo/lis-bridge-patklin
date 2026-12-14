@@ -1,0 +1,904 @@
+import type { LisConfig, NormalizedLabMessage, NormalizedResultItem } from '../types.ts';
+import {
+  HEMATOLOGY_CORE_MCU_KODES,
+  HEMATOLOGY_DIFF_PARAMS,
+  HEMATOLOGY_DRIVERS,
+  classifySampleForHematology,
+  extractHematologyRowFromMessage,
+  parseAnalyzerValue,
+} from './hematology-rules.ts';
+
+export type McuHajiFlag = 'Normal' | 'Abnormal' | 'H' | 'L' | 'Critical';
+
+export interface McuHajiSample {
+  id: string;
+  sample_code: string;
+  pendaftaran_id?: string;
+  registration_id?: string;
+  registration_number?: string;
+  patient_id?: string;
+  patient_name?: string;
+  jenis_kelamin?: 'L' | 'P';
+  puskesmas?: string;
+}
+
+export interface McuHajiPendaftaran {
+  id: string;
+  id_pendaftaran?: string;
+  jemaah_id: string;
+  nomor_registrasi: string;
+  tanggal_registrasi?: string;
+  puskesmas_pengirim?: string;
+  status?: string;
+}
+
+export interface McuHajiJemaah {
+  id: string;
+  id_jemaah?: string;
+  nomor_porsi?: string;
+  nama_jemaah: string;
+  jenis_kelamin?: 'L' | 'P';
+  tanggal_lahir?: string;
+  puskesmas?: string;
+}
+
+export interface McuHajiMasterTest {
+  id: string;
+  kode?: string;
+  name: string;
+  category?: string;
+  normal_range?: string;
+  unit?: string;
+  method?: string;
+  is_active?: boolean;
+}
+
+export interface McuHajiPemeriksaanItem {
+  id: string;
+  pendaftaran_id: string;
+  nomor_registrasi?: string;
+  test_id?: string;
+  kode?: string;
+  nama: string;
+  kelompok?: string;
+  satuan?: string;
+  nilai_normal?: string;
+  status?: string;
+}
+
+export interface McuHajiTestResult {
+  id: string;
+  registration_id: string;
+  test_id?: string;
+  test_name: string;
+  status?: string;
+  is_locked?: boolean;
+}
+
+export interface McuHajiFetchFn {
+  (url: string, init: { method: 'GET' | 'POST' | 'PUT' | 'PATCH'; body?: unknown }): Promise<{
+    status: number;
+    json: unknown;
+  }>;
+}
+
+/**
+ * Maps standard LIS / analyzer codes (from test-mappings.json or raw analyzer codes)
+ * to MCU Haji Labkes PWK `MasterTest.kode` (or exact `MasterTest.name` when kode is blank).
+ */
+const CODE_TO_MCUHAJI_KODES: Record<string, string[]> = {
+  // Hematologi (Sysmex XN-330 & Mindray BC-20s/30s)
+  HB: ['HEM-001'],
+  HGB: ['HEM-001'],
+  LEU: ['HEM-002'],
+  WBC: ['HEM-002'],
+  ERI: ['HEM-003'],
+  RBC: ['HEM-003'],
+  HT: ['HEM-004'],
+  HCT: ['HEM-004'],
+  TROM: ['HEM-005'],
+  PLT: ['HEM-005'],
+  'DIFF-BAS': ['HEM-006'],
+  'BASO%': ['HEM-006'],
+  'BAS%': ['HEM-006'],
+  'DIFF-EOS': ['HEM-007'],
+  'EO%': ['HEM-007'],
+  'EOS%': ['HEM-007'],
+  'DIFF-NEU': ['HEM-009'],
+  'NEUT%': ['HEM-009'],
+  'NEU%': ['HEM-009'],
+  'DIFF-LIM': ['HEM-010'],
+  'LYMPH%': ['HEM-010'],
+  'LYM%': ['HEM-010'],
+  'DIFF-MON': ['HEM-011'],
+  'MONO%': ['HEM-011'],
+  'MON%': ['HEM-011'],
+
+  // Kimia Klinik (DiaSys respons 910)
+  GDP: ['KIM-001'],
+  GDS: ['KIM-001', 'KIM-002'],
+  GLU: ['KIM-001', 'KIM-002'],
+  G2PP: ['KIM-002'],
+  HBA1C: ['KIM-003'],
+  CHOL: ['KIM-004'],
+  CHO: ['KIM-004'],
+  TG: ['KIM-005'],
+  TRI: ['KIM-005'],
+  TRIG: ['KIM-005'],
+  UREUM: ['KIM-006'],
+  URE: ['KIM-006'],
+  UREA: ['KIM-006'],
+  KREA: ['KIM-007'],
+  CRE: ['KIM-007'],
+  CREA: ['KIM-007'],
+  SGOT: ['KIM-008'],
+  AST: ['KIM-008'],
+  SGPT: ['KIM-009'],
+  ALT: ['KIM-009'],
+
+  // Imunologi (SD Biosensor F200)
+  TSH: ['TSH'],
+
+  // Urine Lengkap (Mindray UA-600T)
+  'U-LEU': ['URI-004'],
+  'U-NIT': ['URI-005'],
+  'U-PH': ['URI-006'],
+  'U-URO': ['URI-007'],
+  'U-PROT': ['URI-008'],
+  'U-BLD': ['URI-009'],
+  'U-GLU': ['URI-010'],
+  'U-BJ': ['URI-011'],
+  'U-KET': ['URI-012'],
+  'U-BIL': ['URI-013'],
+};
+
+const THOUSANDS_INTEGER_KODES = new Set(['HEM-002', 'HEM-005']);
+const ROUNDED_INTEGER_KODES = new Set(['HEM-006', 'HEM-007', 'HEM-008', 'HEM-009', 'HEM-010', 'HEM-011']);
+const ITEM_UPDATABLE_STATUSES = new Set(['', 'Belum', 'Sampel diterima', 'Dalam pemeriksaan']);
+
+function extractList<T>(json: unknown): T[] {
+  if (Array.isArray(json)) return json as T[];
+  if (json && typeof json === 'object') {
+    const obj = json as Record<string, unknown>;
+    if (Array.isArray(obj.items)) return obj.items as T[];
+    if (Array.isArray(obj.data)) return obj.data as T[];
+    if (Array.isArray(obj.results)) return obj.results as T[];
+  }
+  return [];
+}
+
+export function mapToMcuHajiFlag(rawFlag?: string): McuHajiFlag {
+  const raw = (rawFlag ?? '').trim().toUpperCase();
+  if (!raw) return 'Normal';
+  const tokens = raw.split('~').map((t) => t.trim()).filter(Boolean);
+  for (const f of tokens) {
+    if (f === 'KRITIS' || f === 'CRITICAL' || f === 'PANIC' || f === 'LL' || f === 'HH' || f === '<<' || f === '>>') {
+      return 'Critical';
+    }
+  }
+  for (const f of tokens) {
+    if (f === 'H' || f === '>') return 'H';
+    if (f === 'L' || f === '<') return 'L';
+  }
+  for (const f of tokens) {
+    if (f === 'A' || f === 'POS' || f === '*') return 'Abnormal';
+  }
+  return 'Normal';
+}
+
+function formatIndonesianInteger(num: number): string {
+  const rounded = Math.round(num);
+  const sign = rounded < 0 ? '-' : '';
+  const digits = String(Math.abs(rounded));
+  return sign + digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+export function formatMcuHajiValue(mcuKode: string, rawValue: string): string {
+  const trimmed = rawValue.trim();
+  const normalizedNumStr = trimmed.replace(',', '.');
+  if (!/^-?\d+(\.\d+)?$/.test(normalizedNumStr)) {
+    return trimmed;
+  }
+  const num = Number(normalizedNumStr);
+  if (!Number.isFinite(num)) return trimmed;
+
+  const kodeUpper = mcuKode.trim().toUpperCase();
+  if (THOUSANDS_INTEGER_KODES.has(kodeUpper)) {
+    return formatIndonesianInteger(num);
+  }
+  if (ROUNDED_INTEGER_KODES.has(kodeUpper)) {
+    return String(Math.round(num));
+  }
+  // Decimal values use Indonesian comma separator (e.g. "13.7" -> "13,7")
+  return normalizedNumStr.replace('.', ',');
+}
+
+export function pickGenderNormalRange(normalRange?: string, gender?: 'L' | 'P'): string {
+  const raw = (normalRange ?? '').trim();
+  if (!raw || !gender) return raw;
+  // Matches e.g. "L= 13,2 – 17,3, P= 11,7 – 15,5" or "L ≤ 45, P ≤ 34"
+  const parts = raw.split(/,\s*(?=[LP]\s*[=≤<>:])/i);
+  if (parts.length < 2) return raw;
+  const targetPrefix = gender.toUpperCase();
+  const matched = parts.find((p) => new RegExp(`^${targetPrefix}\\s*[=≤<>:]`, 'i').test(p.trim()));
+  return matched ? matched.trim() : raw;
+}
+
+export function normalizePersonName(name: string): string {
+  return name
+    .toUpperCase()
+    .replace(/[.,;:'"`()]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (a.length === 0) return b.length;
+  if (b.length === 0) return a.length;
+
+  const prev = new Array<number>(b.length + 1);
+  const curr = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
+  }
+  return prev[b.length];
+}
+
+/**
+ * Computes name similarity (0..1) and edit distance between an analyzer-typed name and a registered name.
+ * Handles both full names ("EVA FITRIATIN" vs "EVA FITRIYATIN") and truncated prefixes
+ * ("ASEP GUMILR" vs "ASEP GUMILAR DRS MSI").
+ */
+export function comparePersonNames(
+  inputName: string,
+  registeredName: string
+): { similarity: number; distance: number } {
+  const a = normalizePersonName(inputName);
+  const b = normalizePersonName(registeredName);
+  if (!a || !b) return { similarity: 0, distance: Math.max(a.length, b.length) };
+  if (a === b) return { similarity: 1, distance: 0 };
+
+  const fullDist = levenshteinDistance(a, b);
+  const fullSim = 1 - fullDist / Math.max(a.length, b.length);
+
+  // Also compare against word-aligned / length-matched prefix when registered name is longer (22-char analyzer truncation)
+  let bestDist = fullDist;
+  let bestSim = fullSim;
+  const aWords = a.split(' ').filter(Boolean);
+  const bWords = b.split(' ').filter(Boolean);
+
+  if (b.length > a.length && a.length >= 5) {
+    const prefixB = b.slice(0, a.length).trim();
+    const pDist = levenshteinDistance(a, prefixB);
+    const pSim = 1 - pDist / Math.max(a.length, prefixB.length);
+    if (pSim > bestSim) {
+      bestSim = pSim;
+      bestDist = pDist;
+    }
+    if (bWords.length > aWords.length) {
+      const bFirstWords = bWords.slice(0, aWords.length).join(' ');
+      const wDist = levenshteinDistance(a, bFirstWords);
+      const wSim = 1 - wDist / Math.max(a.length, bFirstWords.length);
+      if (wSim > bestSim) {
+        bestSim = wSim;
+        bestDist = wDist;
+      }
+    }
+  }
+
+  // Handle abbreviated trailing initial (e.g., "DEDEH S" -> "DEDEH SETIAWATI", "DEDE N" -> "DEDE NURMAULUDIN S PD")
+  if (aWords.length >= 2 && bWords.length >= aWords.length) {
+    const lastInputWord = aWords[aWords.length - 1];
+    const targetWord = bWords[aWords.length - 1];
+    if (lastInputWord.length === 1 && targetWord.startsWith(lastInputWord)) {
+      const aLead = aWords.slice(0, -1).join(' ');
+      const bLead = bWords.slice(0, aWords.length - 1).join(' ');
+      if (aLead.length >= 3 && bLead.length >= 3) {
+        const leadDist = levenshteinDistance(aLead, bLead);
+        const leadSim = 1 - leadDist / Math.max(aLead.length, bLead.length);
+        if (leadSim > bestSim) {
+          bestSim = leadSim;
+          bestDist = leadDist;
+        }
+      }
+    }
+  }
+
+  return { similarity: bestSim, distance: bestDist };
+}
+
+export function parseNameAndSeqSampleId(sampleId: string): { namePart: string; seqDigits?: string } {
+  const trimmed = sampleId.trim();
+  // Supports trailing sequence with optional 1-2 letter suffix (e.g. "ASEP MULYANA 037", "DEDEH S 22A", "MASLIHATI 24 A", "NATI 017AB")
+  const match = /^(.+?)[\s_-]+(\d{1,4})(?:\s*[A-Za-z]{1,2})?$/.exec(trimmed);
+  if (!match) {
+    return { namePart: normalizePersonName(trimmed) };
+  }
+  return {
+    namePart: normalizePersonName(match[1]),
+    seqDigits: match[2].padStart(3, '0'),
+  };
+}
+
+function getCandidateMcuKodes(item: NormalizedResultItem): { mappedKodes: string[]; fallbackNames: string[] } {
+  const mapped = new Set<string>();
+  const fallback = new Set<string>();
+  const addCode = (c?: string) => {
+    if (!c) return;
+    const upper = c.trim().toUpperCase();
+    if (!upper) return;
+    const mcuList = CODE_TO_MCUHAJI_KODES[upper];
+    if (mcuList) {
+      for (const m of mcuList) mapped.add(m.toUpperCase());
+    }
+    fallback.add(upper);
+  };
+  addCode(item.lisCode);
+  addCode(item.rawCode);
+  for (const a of item.lisCodeAliases ?? []) addCode(a);
+  return {
+    mappedKodes: Array.from(mapped),
+    fallbackNames: Array.from(fallback),
+  };
+}
+
+function buildEntityUrl(baseUrl: string, entity: string, id?: string, query?: Record<string, unknown>, limit = 100): string {
+  const base = baseUrl.replace(/\/$/, '');
+  let url = id ? `${base}/${entity}/${encodeURIComponent(id)}` : `${base}/${entity}`;
+  const params = new URLSearchParams();
+  if (query && Object.keys(query).length > 0) {
+    params.set('q', JSON.stringify(query));
+  }
+  if (!id) {
+    params.set('limit', String(limit));
+  }
+  const qs = params.toString();
+  if (qs) url += `?${qs}`;
+  return url;
+}
+
+function extractIsoDateFromCompletedAt(completedAt?: string): string | undefined {
+  if (!completedAt) return undefined;
+  const m = /^(\d{4})(\d{2})(\d{2})/.exec(completedAt.trim());
+  if (!m) return undefined;
+  return `${m[1]}-${m[2]}-${m[3]}`;
+}
+
+export class McuHajiAdapter {
+  private masterTestsCache: { fetchedAt: number; list: McuHajiMasterTest[] } | null = null;
+  private jemaahCache: { fetchedAt: number; list: McuHajiJemaah[] } | null = null;
+
+  private async getMasterTests(baseUrl: string, fetchJson: McuHajiFetchFn): Promise<McuHajiMasterTest[]> {
+    const now = Date.now();
+    if (this.masterTestsCache && now - this.masterTestsCache.fetchedAt < 5 * 60_000) {
+      return this.masterTestsCache.list;
+    }
+    const res = await fetchJson(buildEntityUrl(baseUrl, 'MasterTest', undefined, undefined, 200), { method: 'GET' });
+    const list = extractList<McuHajiMasterTest>(res.json);
+    this.masterTestsCache = { fetchedAt: now, list };
+    return list;
+  }
+
+  private async getAllJemaah(baseUrl: string, fetchJson: McuHajiFetchFn): Promise<McuHajiJemaah[]> {
+    const now = Date.now();
+    if (this.jemaahCache && now - this.jemaahCache.fetchedAt < 60_000) {
+      return this.jemaahCache.list;
+    }
+    const res = await fetchJson(buildEntityUrl(baseUrl, 'JemaahHaji', undefined, undefined, 2000), { method: 'GET' });
+    const list = extractList<McuHajiJemaah>(res.json);
+    this.jemaahCache = { fetchedAt: now, list };
+    return list;
+  }
+
+  private async resolveRegistration(
+    baseUrl: string,
+    sampleId: string,
+    completedDateIso: string | undefined,
+    fetchJson: McuHajiFetchFn
+  ): Promise<{
+    pendaftaran: McuHajiPendaftaran;
+    jemaah?: McuHajiJemaah;
+    sample?: McuHajiSample;
+    fuzzyMatchNote?: string;
+  } | null> {
+    const cleanId = sampleId.trim();
+    if (!cleanId) return null;
+
+    // 1. Exact match by Sample.sample_code (e.g., "MCU-1448-0912-037-EDTA")
+    const sampRes = await fetchJson(buildEntityUrl(baseUrl, 'Sample', undefined, { sample_code: cleanId }, 10), {
+      method: 'GET',
+    });
+    const samples = extractList<McuHajiSample>(sampRes.json);
+    if (samples.length > 0) {
+      const sample = samples[0];
+      const pendId = sample.pendaftaran_id || sample.registration_id;
+      if (pendId) {
+        const pRes = await fetchJson(buildEntityUrl(baseUrl, 'PendaftaranMCU', pendId), { method: 'GET' });
+        const pendaftaran = pRes.json as McuHajiPendaftaran | null;
+        if (pendaftaran?.id) {
+          let jemaah: McuHajiJemaah | undefined;
+          if (pendaftaran.jemaah_id) {
+            const jRes = await fetchJson(buildEntityUrl(baseUrl, 'JemaahHaji', pendaftaran.jemaah_id), { method: 'GET' });
+            jemaah = (jRes.json as McuHajiJemaah | null) ?? undefined;
+          }
+          return { pendaftaran, jemaah, sample };
+        }
+      }
+    }
+
+    // 2. Exact match by PendaftaranMCU.nomor_registrasi or id_pendaftaran (e.g., "MCU-1448-0912-037")
+    for (const field of ['nomor_registrasi', 'id_pendaftaran'] as const) {
+      const pRes = await fetchJson(
+        buildEntityUrl(baseUrl, 'PendaftaranMCU', undefined, { [field]: cleanId }, 10),
+        { method: 'GET' }
+      );
+      const pends = extractList<McuHajiPendaftaran>(pRes.json);
+      if (pends.length > 0) {
+        const pendaftaran = pends[0];
+        let jemaah: McuHajiJemaah | undefined;
+        if (pendaftaran.jemaah_id) {
+          const jRes = await fetchJson(buildEntityUrl(baseUrl, 'JemaahHaji', pendaftaran.jemaah_id), { method: 'GET' });
+          jemaah = (jRes.json as McuHajiJemaah | null) ?? undefined;
+        }
+        return { pendaftaran, jemaah };
+      }
+    }
+
+    // 3. Name + trailing registration sequence pattern (e.g., "ASEP MULYANA 037" -> nama="ASEP MULYANA", seq="037")
+    const { namePart, seqDigits } = parseNameAndSeqSampleId(cleanId);
+    if (!namePart || namePart.length < 3) return null;
+
+    const allJemaah = await this.getAllJemaah(baseUrl, fetchJson);
+    const exactMatches = allJemaah.filter((j) => normalizePersonName(j.nama_jemaah || '') === namePart);
+    const prefixMatches =
+      exactMatches.length > 0
+        ? exactMatches
+        : allJemaah.filter((j) => {
+            const jName = normalizePersonName(j.nama_jemaah || '');
+            return (
+              jName.startsWith(`${namePart} `) ||
+              (jName.length >= 4 && namePart.startsWith(`${jName} `))
+            );
+          });
+
+    if (prefixMatches.length > 0) {
+      // Gather registrations for exact/prefix matched Jemaah candidates
+      const candidates: Array<{ pendaftaran: McuHajiPendaftaran; jemaah: McuHajiJemaah }> = [];
+      for (const j of prefixMatches.slice(0, 10)) {
+        const pRes = await fetchJson(
+          buildEntityUrl(baseUrl, 'PendaftaranMCU', undefined, { jemaah_id: j.id }, 20),
+          { method: 'GET' }
+        );
+        const pends = extractList<McuHajiPendaftaran>(pRes.json);
+        for (const p of pends) {
+          if (seqDigits) {
+            const reg = (p.nomor_registrasi || '').trim();
+            const pid = (p.id_pendaftaran || '').trim();
+            if (reg.endsWith(`-${seqDigits}`) || pid.endsWith(`-${seqDigits}`)) {
+              candidates.push({ pendaftaran: p, jemaah: j });
+            }
+          } else {
+            candidates.push({ pendaftaran: p, jemaah: j });
+          }
+        }
+      }
+
+      if (candidates.length === 1) {
+        return candidates[0];
+      }
+
+      if (candidates.length > 1) {
+        if (completedDateIso) {
+          const byDate = candidates.filter((c) => c.pendaftaran.tanggal_registrasi === completedDateIso);
+          if (byDate.length === 1) return byDate[0];
+        }
+        const uniqueJemaahIds = new Set(candidates.map((c) => c.jemaah.id));
+        if (uniqueJemaahIds.size === 1) {
+          candidates.sort((a, b) =>
+            (b.pendaftaran.tanggal_registrasi || '').localeCompare(a.pendaftaran.tanggal_registrasi || '')
+          );
+          return candidates[0];
+        }
+        const desc = candidates
+          .slice(0, 5)
+          .map((c) => `${c.jemaah.nama_jemaah} (${c.pendaftaran.nomor_registrasi})`)
+          .join(', ');
+        throw new Error(
+          `Sample '${cleanId}' cocok ke lebih dari 1 jemaah di MCU Haji (${desc}). Gunakan nomor registrasi penuh (MCU-...) agar tidak tertukar.`
+        );
+      }
+    }
+
+    // 4. Safe fuzzy match for minor typing typos — ONLY when trailing 3-digit sequence (e.g. -002) is present!
+    // Clinical guard: requires exact sequence suffix match + name similarity >= 0.80 + edit distance <= 2 (or <= 3 for long names >= 14 chars)
+    // AND strictly 1 unambiguous patient match.
+    if (seqDigits && namePart.length >= 4) {
+      const maxDist = namePart.length >= 14 ? 3 : 2;
+      const scoredJemaah = allJemaah
+        .map((j) => {
+          const cmp = comparePersonNames(namePart, j.nama_jemaah || '');
+          return { jemaah: j, similarity: cmp.similarity, distance: cmp.distance };
+        })
+        .filter((x) => x.similarity >= 0.8 && x.distance <= maxDist)
+        .sort((a, b) => b.similarity - a.similarity || a.distance - b.distance);
+
+      const fuzzyCandidates: Array<{
+        pendaftaran: McuHajiPendaftaran;
+        jemaah: McuHajiJemaah;
+        similarity: number;
+        distance: number;
+      }> = [];
+
+      for (const item of scoredJemaah.slice(0, 10)) {
+        const pRes = await fetchJson(
+          buildEntityUrl(baseUrl, 'PendaftaranMCU', undefined, { jemaah_id: item.jemaah.id }, 20),
+          { method: 'GET' }
+        );
+        const pends = extractList<McuHajiPendaftaran>(pRes.json);
+        for (const p of pends) {
+          const reg = (p.nomor_registrasi || '').trim();
+          const pid = (p.id_pendaftaran || '').trim();
+          if (reg.endsWith(`-${seqDigits}`) || pid.endsWith(`-${seqDigits}`)) {
+            fuzzyCandidates.push({
+              pendaftaran: p,
+              jemaah: item.jemaah,
+              similarity: item.similarity,
+              distance: item.distance,
+            });
+          }
+        }
+      }
+
+      if (fuzzyCandidates.length > 0) {
+        let pool = fuzzyCandidates;
+        if (completedDateIso) {
+          const sameDate = pool.filter((c) => c.pendaftaran.tanggal_registrasi === completedDateIso);
+          if (sameDate.length > 0) pool = sameDate;
+        }
+        pool.sort((a, b) => b.similarity - a.similarity || a.distance - b.distance);
+
+        const uniqueJemaahIds = new Set(pool.map((c) => c.jemaah.id));
+        if (uniqueJemaahIds.size === 1) {
+          const winner = pool[0];
+          return {
+            pendaftaran: winner.pendaftaran,
+            jemaah: winner.jemaah,
+            fuzzyMatchNote: `Cocok fuzzy (alat: "${cleanId}" -> LIS: "${winner.jemaah.nama_jemaah}" / ${winner.pendaftaran.nomor_registrasi}), cek manual`,
+          };
+        }
+
+        // Multiple different jemaah passed fuzzy filter with same seq -> only accept if top match is clearly stronger, else reject safely!
+        const top = pool[0];
+        const runnerUp = pool.find((c) => c.jemaah.id !== top.jemaah.id)!;
+        if (top.similarity - runnerUp.similarity >= 0.12) {
+          return {
+            pendaftaran: top.pendaftaran,
+            jemaah: top.jemaah,
+            fuzzyMatchNote: `Cocok fuzzy (alat: "${cleanId}" -> LIS: "${top.jemaah.nama_jemaah}" / ${top.pendaftaran.nomor_registrasi}), cek manual`,
+          };
+        }
+
+        const desc = pool
+          .slice(0, 5)
+          .map((c) => `${c.jemaah.nama_jemaah} (${c.pendaftaran.nomor_registrasi})`)
+          .join(', ');
+        throw new Error(
+          `Sample '${cleanId}' mirip dengan lebih dari 1 jemaah di MCU Haji (${desc}). Gunakan tombol Koreksi ID di dashboard agar tidak salah pasien.`
+        );
+      }
+    }
+
+    return null;
+  }
+
+  async deliverMessage(
+    cfg: LisConfig,
+    msg: NormalizedLabMessage,
+    fetchJson: McuHajiFetchFn
+  ): Promise<{ writtenCount: number; skippedLockedCount: number; nomorRegistrasi: string }> {
+    const baseUrl = cfg.base44ApiBaseUrl;
+    if (!baseUrl) {
+      throw new Error('base44ApiBaseUrl belum dikonfigurasi di config/instruments.json');
+    }
+
+    const isHematology = HEMATOLOGY_DRIVERS.has(msg.driver);
+    if (isHematology) {
+      const decision = classifySampleForHematology(msg.sampleId, msg.patientName, msg.isQc);
+      if (decision.skip) {
+        return { writtenCount: 0, skippedLockedCount: 0, nomorRegistrasi: 'SKIPPED' };
+      }
+    }
+
+    const hemSummary = isHematology ? extractHematologyRowFromMessage(msg).row : null;
+    const firstCompletedAt = msg.items.find((i) => i.completedAt)?.completedAt;
+    const completedDateIso = extractIsoDateFromCompletedAt(firstCompletedAt);
+
+    const resolved = await this.resolveRegistration(baseUrl, msg.sampleId, completedDateIso, fetchJson);
+    if (!resolved) {
+      throw new Error(
+        `Pendaftaran/Sample '${msg.sampleId}' tidak ditemukan di MCU Haji Base44 (cek Sample.sample_code, PendaftaranMCU.nomor_registrasi, atau Nama + 3 digit nomor urut)`
+      );
+    }
+
+    const { pendaftaran, jemaah, sample, fuzzyMatchNote } = resolved;
+    const gender = jemaah?.jenis_kelamin ?? sample?.jenis_kelamin;
+    const patientName = jemaah?.nama_jemaah ?? sample?.patient_name ?? msg.patientName ?? msg.sampleId;
+    const puskesmas = pendaftaran.puskesmas_pengirim ?? jemaah?.puskesmas ?? sample?.puskesmas ?? '';
+
+    const [masterTests, itemsRes, existingRes] = await Promise.all([
+      this.getMasterTests(baseUrl, fetchJson),
+      fetchJson(buildEntityUrl(baseUrl, 'MCUPemeriksaanItem', undefined, { pendaftaran_id: pendaftaran.id }, 200), {
+        method: 'GET',
+      }),
+      fetchJson(buildEntityUrl(baseUrl, 'TestResult', undefined, { registration_id: pendaftaran.id }, 200), {
+        method: 'GET',
+      }),
+    ]);
+
+    const mcuItems = extractList<McuHajiPemeriksaanItem>(itemsRes.json);
+    const existingResults = extractList<McuHajiTestResult>(existingRes.json);
+
+    const masterById = new Map(masterTests.map((t) => [t.id, t]));
+    const masterByKode = new Map(
+      masterTests.filter((t) => t.kode).map((t) => [String(t.kode).trim().toUpperCase(), t])
+    );
+    const masterByName = new Map(masterTests.map((t) => [t.name.trim().toUpperCase(), t]));
+
+    const existingByTestId = new Map<string, McuHajiTestResult>();
+    const existingByName = new Map<string, McuHajiTestResult>();
+    for (const r of existingResults) {
+      if (r.test_id) existingByTestId.set(r.test_id, r);
+      if (r.test_name) existingByName.set(r.test_name.trim().toUpperCase(), r);
+    }
+
+    let writtenCount = 0;
+    let skippedLockedCount = 0;
+    const nowIso = new Date().toISOString();
+    const targetStatus = cfg.mcuHajiResultStatus ?? 'Draft';
+
+    for (const item of msg.items) {
+      if (item.valueType === 'graphic' || item.valueType === 'flag') continue;
+
+      const { mappedKodes, fallbackNames } = getCandidateMcuKodes(item);
+      let matchedItem: McuHajiPemeriksaanItem | undefined;
+      let matchedMaster: McuHajiMasterTest | undefined;
+      let matchedKode = '';
+
+      // 1. Match strictly by MCUPemeriksaanItem.kode using explicit mapped MCU Haji codes first (e.g. HEM-003 before URI-015 "Eri")
+      for (const code of [...mappedKodes, ...fallbackNames]) {
+        const foundByKode = mcuItems.find((mi) => mi.kode && mi.kode.trim().toUpperCase() === code);
+        if (foundByKode) {
+          matchedItem = foundByKode;
+          matchedKode = foundByKode.kode!.trim().toUpperCase();
+          break;
+        }
+      }
+      // 2. Fallback to exact MasterTest/item name ONLY for items whose kode is blank (e.g. TSH)
+      if (!matchedItem) {
+        for (const code of [...mappedKodes, ...fallbackNames]) {
+          const foundByName = mcuItems.find(
+            (mi) => !mi.kode?.trim() && mi.nama.trim().toUpperCase() === code
+          );
+          if (foundByName) {
+            matchedItem = foundByName;
+            matchedKode = code;
+            break;
+          }
+        }
+      }
+
+      if (matchedItem) {
+        matchedMaster =
+          (matchedItem.test_id ? masterById.get(matchedItem.test_id) : undefined) ??
+          masterByKode.get(matchedKode) ??
+          masterByName.get(matchedItem.nama.trim().toUpperCase());
+      }
+
+      if (!matchedItem) continue;
+
+      // Hematology rule: process only the 5 core parameters in this raw loop.
+      // For 5-part Sysmex XN-330, the 6 normalized 100%-total diff count params (HEM-006..HEM-011)
+      // are written below; for 3-part Mindray BC-20s/30s, diff count is excluded (manual entry).
+      if (isHematology && !HEMATOLOGY_CORE_MCU_KODES.has(matchedKode)) {
+        continue;
+      }
+
+      // Clean analyzer flag prefixes & skip invalid values ("*****" or "+++++")
+      const parsedVal = parseAnalyzerValue(item.value);
+      if (parsedVal.invalidMarker) {
+        continue;
+      }
+      const cleanedRawValue = parsedVal.displayText ?? item.value;
+
+      const testId = matchedItem.test_id ?? matchedMaster?.id ?? '';
+      const testName = matchedMaster?.name ?? matchedItem.nama;
+      const existing =
+        (testId ? existingByTestId.get(testId) : undefined) ??
+        existingByName.get(testName.trim().toUpperCase());
+
+      // Clinical safety: NEVER overwrite verified or locked results
+      if (existing && (existing.is_locked || existing.status === 'Terverifikasi')) {
+        skippedLockedCount += 1;
+        continue;
+      }
+
+      const formattedValue = formatMcuHajiValue(matchedKode, cleanedRawValue);
+      const rawNormalRange = matchedMaster?.normal_range || matchedItem.nilai_normal || item.referenceRange || '';
+      const normalRange = pickGenderNormalRange(rawNormalRange, gender);
+      const unit = matchedMaster?.unit || matchedItem.satuan || item.unit || '';
+      const method = matchedMaster?.method || '';
+      const category = matchedMaster?.category || matchedItem.kelompok || 'Hematologi';
+      const flag = mapToMcuHajiFlag(item.abnormalFlag ?? parsedVal.extractedFlag);
+
+      const noteParts: string[] = [`Alat: ${msg.instrumentName}`];
+      if (fuzzyMatchNote) noteParts.push(fuzzyMatchNote);
+      if (msg.deviceMetadata.lotNo) noteParts.push(`Lot: ${msg.deviceMetadata.lotNo}`);
+      if (msg.comments.length > 0) noteParts.push(msg.comments.join('; '));
+      if (hemSummary && hemSummary.notes.length > 0) {
+        for (const n of hemSummary.notes) {
+          if (!noteParts.includes(n)) noteParts.push(n);
+        }
+      }
+
+      const payload: Record<string, unknown> = {
+        registration_id: pendaftaran.id,
+        registration_number: pendaftaran.nomor_registrasi,
+        puskesmas,
+        sample_id: sample?.id ?? '',
+        sample_code: sample?.sample_code ?? '',
+        patient_id: pendaftaran.jemaah_id,
+        patient_name: patientName,
+        test_id: testId,
+        test_name: testName,
+        category,
+        result_value: formattedValue,
+        menyusul: false,
+        normal_range: normalRange,
+        unit,
+        method,
+        flag,
+        status: targetStatus,
+        notes: noteParts.join(' | '),
+        input_by: cfg.bridgeOperatorEmail ?? 'bridge@labkespurwakarta.com',
+        input_date: nowIso,
+        is_locked: false,
+      };
+
+      if (existing) {
+        await fetchJson(buildEntityUrl(baseUrl, 'TestResult', existing.id), {
+          method: 'PUT',
+          body: payload,
+        });
+      } else {
+        await fetchJson(buildEntityUrl(baseUrl, 'TestResult'), {
+          method: 'POST',
+          body: payload,
+        });
+      }
+
+      if (ITEM_UPDATABLE_STATUSES.has(matchedItem.status ?? '')) {
+        await fetchJson(buildEntityUrl(baseUrl, 'MCUPemeriksaanItem', matchedItem.id), {
+          method: 'PUT',
+          body: {
+            status: 'Hasil tersedia',
+            petugas: cfg.bridgeOperatorEmail ?? 'bridge@labkespurwakarta.com',
+            waktu_status: nowIso,
+          },
+        });
+      }
+
+      writtenCount += 1;
+    }
+
+    // 5-part analyzers (Sysmex XN-330 & Mindray BC-5150): write 6 integer diff count parameters normalized to sum === 100%
+    // (including HEM-008 Neutrofil Batang = 100 - sum if < 100, or 0 with excess deducted from Neutrofil Segmen if > 100)
+    // 3-part analyzers (Mindray BC-20s/30s without BAS/EOS/MON/NEU) have diffValues = null so diff count is skipped automatically.
+    if (isHematology && hemSummary) {
+      for (const dp of HEMATOLOGY_DIFF_PARAMS) {
+        const diffVal = hemSummary.diffValues[dp.key];
+        if (diffVal === null || diffVal === undefined) continue;
+
+        const matchedItem = mcuItems.find(
+          (mi) => mi.kode && mi.kode.trim().toUpperCase() === dp.mcuKode
+        );
+        if (!matchedItem) continue;
+
+        const matchedMaster =
+          (matchedItem.test_id ? masterById.get(matchedItem.test_id) : undefined) ??
+          masterByKode.get(dp.mcuKode) ??
+          masterByName.get(matchedItem.nama.trim().toUpperCase());
+
+        const testId = matchedItem.test_id ?? matchedMaster?.id ?? '';
+        const testName = matchedMaster?.name ?? matchedItem.nama;
+        const existing =
+          (testId ? existingByTestId.get(testId) : undefined) ??
+          existingByName.get(testName.trim().toUpperCase());
+
+        if (existing && (existing.is_locked || existing.status === 'Terverifikasi')) {
+          skippedLockedCount += 1;
+          continue;
+        }
+
+        const flag: McuHajiFlag =
+          diffVal < dp.normalMin ? 'L' : diffVal > dp.normalMax ? 'H' : 'Normal';
+
+        const noteParts: string[] = [`Alat: ${msg.instrumentName} (Diff 100%)`];
+        if (fuzzyMatchNote) noteParts.push(fuzzyMatchNote);
+        if (hemSummary.notes.length > 0) {
+          for (const n of hemSummary.notes) {
+            if (!noteParts.includes(n)) noteParts.push(n);
+          }
+        }
+
+        const payload: Record<string, unknown> = {
+          registration_id: pendaftaran.id,
+          registration_number: pendaftaran.nomor_registrasi,
+          puskesmas,
+          sample_id: sample?.id ?? '',
+          sample_code: sample?.sample_code ?? '',
+          patient_id: pendaftaran.jemaah_id,
+          patient_name: patientName,
+          test_id: testId,
+          test_name: testName,
+          category: matchedMaster?.category || matchedItem.kelompok || 'Hematologi',
+          result_value: String(diffVal),
+          menyusul: false,
+          normal_range: pickGenderNormalRange(matchedMaster?.normal_range || matchedItem.nilai_normal || '', gender),
+          unit: matchedMaster?.unit || matchedItem.satuan || '%',
+          method: matchedMaster?.method || '',
+          flag,
+          status: targetStatus,
+          notes: noteParts.join(' | '),
+          input_by: cfg.bridgeOperatorEmail ?? 'bridge@labkespurwakarta.com',
+          input_date: nowIso,
+          is_locked: false,
+        };
+
+        if (existing) {
+          await fetchJson(buildEntityUrl(baseUrl, 'TestResult', existing.id), {
+            method: 'PUT',
+            body: payload,
+          });
+        } else {
+          await fetchJson(buildEntityUrl(baseUrl, 'TestResult'), {
+            method: 'POST',
+            body: payload,
+          });
+        }
+
+        if (ITEM_UPDATABLE_STATUSES.has(matchedItem.status ?? '')) {
+          await fetchJson(buildEntityUrl(baseUrl, 'MCUPemeriksaanItem', matchedItem.id), {
+            method: 'PUT',
+            body: {
+              status: 'Hasil tersedia',
+              petugas: cfg.bridgeOperatorEmail ?? 'bridge@labkespurwakarta.com',
+              waktu_status: nowIso,
+            },
+          });
+        }
+
+        writtenCount += 1;
+      }
+    }
+
+    if (writtenCount === 0 && skippedLockedCount === 0) {
+      throw new Error(
+        `Pendaftaran '${pendaftaran.nomor_registrasi}' ditemukan, tetapi tidak ada kode tes yang cocok dengan MCUPemeriksaanItem di MCU Haji`
+      );
+    }
+
+    return {
+      writtenCount,
+      skippedLockedCount,
+      nomorRegistrasi: pendaftaran.nomor_registrasi,
+    };
+  }
+}

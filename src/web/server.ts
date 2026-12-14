@@ -3,7 +3,8 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { LisBridgeApp } from '../bridge.ts';
-import type { LisOrderInfo } from '../types.ts';
+import { buildHematologyExcelBuffer, prepareHematologyDataset } from '../lis/hematology-export.ts';
+import type { LisOrderInfo, NormalizedLabMessage } from '../types.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DASHBOARD_HTML_PATH = path.join(__dirname, 'index.html');
@@ -56,6 +57,33 @@ export class WebDashboardServer {
           return;
         }
 
+        if (req.method === 'GET' && url.pathname === '/api/export/hematology/summary') {
+          const fromDate = url.searchParams.get('from') || undefined;
+          const toDate = url.searchParams.get('to') || undefined;
+          const stored = this.app.store.listHematologyResults(5000);
+          const messages = stored.map((r) => JSON.parse(r.payload_json) as NormalizedLabMessage);
+          const { summary } = prepareHematologyDataset(messages, { fromDate, toDate });
+          sendJson(res, 200, summary);
+          return;
+        }
+
+        if (req.method === 'GET' && url.pathname === '/api/export/hematology.xlsx') {
+          const fromDate = url.searchParams.get('from') || undefined;
+          const toDate = url.searchParams.get('to') || undefined;
+          const stored = this.app.store.listHematologyResults(5000);
+          const messages = stored.map((r) => JSON.parse(r.payload_json) as NormalizedLabMessage);
+          const { buffer } = await buildHematologyExcelBuffer(messages, { fromDate, toDate });
+          const suffix = fromDate && toDate ? `${fromDate}_${toDate}` : fromDate ?? new Date().toISOString().slice(0, 10);
+          const filename = `Hasil_LIS_Hematologi_${suffix}.xlsx`;
+          res.writeHead(200, {
+            'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'content-disposition': `attachment; filename="${filename}"`,
+            'content-length': buffer.length,
+          });
+          res.end(buffer);
+          return;
+        }
+
         if (req.method === 'GET' && url.pathname === '/api/results') {
           const limit = Math.min(200, Number(url.searchParams.get('limit') ?? 50));
           const instrumentId = url.searchParams.get('instrumentId') || undefined;
@@ -84,6 +112,25 @@ export class WebDashboardServer {
           this.app.store.requeueOutboxItem(outboxId);
           void this.app.forwarder.flushOnce();
           sendJson(res, 200, { ok: true, outboxId });
+          return;
+        }
+
+        if (req.method === 'POST' && url.pathname.startsWith('/api/outbox/') && url.pathname.endsWith('/reassign')) {
+          const parts = url.pathname.split('/');
+          const outboxId = Number(parts[3]);
+          if (Number.isNaN(outboxId)) {
+            sendJson(res, 400, { error: 'Invalid outboxId' });
+            return;
+          }
+          const body = (await readJsonBody(req)) as { sampleId?: string };
+          const newSampleId = String(body.sampleId ?? '').trim();
+          if (!newSampleId) {
+            sendJson(res, 400, { error: 'sampleId wajib diisi' });
+            return;
+          }
+          const updated = this.app.store.updateOutboxSampleIdAndRequeue(outboxId, newSampleId);
+          void this.app.forwarder.flushOnce();
+          sendJson(res, 200, { ok: true, outboxId, ...updated });
           return;
         }
 

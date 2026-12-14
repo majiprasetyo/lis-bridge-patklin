@@ -111,8 +111,10 @@ export function wrapMllp(hl7Message: string): Buffer {
 
 export interface Hl7MllpEngineOptions {
   instrumentId: string;
+  mode?: 'tcp-server' | 'tcp-client';
   host: string;
   port: number;
+  reconnectIntervalMs?: number;
   receivingApp?: string;
   receivingFacility?: string;
   ignoreHeartbeatByte?: boolean;
@@ -128,6 +130,8 @@ export interface Hl7MllpEngineOptions {
 export class Hl7MllpEngine {
   private opts: Hl7MllpEngineOptions;
   private server: net.Server | null = null;
+  private clientSocket: net.Socket | null = null;
+  private reconnectTimer: NodeJS.Timeout | null = null;
   private activeSockets = new Set<net.Socket>();
   private stopped = false;
 
@@ -141,6 +145,11 @@ export class Hl7MllpEngine {
 
   async start(): Promise<void> {
     this.stopped = false;
+    if (this.opts.mode === 'tcp-client') {
+      this.opts.onStateChange?.('disconnected', `Menghubungi ${this.opts.host}:${this.opts.port}...`);
+      this.connectClient();
+      return;
+    }
     await new Promise<void>((resolve, reject) => {
       const server = net.createServer((socket) => this.handleConnection(socket));
       server.on('error', (err) => {
@@ -152,6 +161,41 @@ export class Hl7MllpEngine {
         this.opts.onStateChange?.('listening');
         resolve();
       });
+    });
+  }
+
+  private connectClient(): void {
+    if (this.stopped) return;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+
+    const socket = net.createConnection({ host: this.opts.host, port: this.opts.port });
+    this.clientSocket = socket;
+
+    socket.on('connect', () => {
+      if (this.stopped) {
+        socket.destroy();
+        return;
+      }
+      this.handleConnection(socket);
+    });
+
+    socket.on('error', (err) => {
+      if (!this.stopped) {
+        this.opts.onStateChange?.('disconnected', `${this.opts.host}:${this.opts.port} (${err.message})`);
+      }
+    });
+
+    socket.on('close', () => {
+      if (this.clientSocket === socket) {
+        this.clientSocket = null;
+      }
+      if (!this.stopped) {
+        const delay = Math.max(1000, this.opts.reconnectIntervalMs ?? 5000);
+        this.reconnectTimer = setTimeout(() => this.connectClient(), delay);
+      }
     });
   }
 
@@ -201,7 +245,7 @@ export class Hl7MllpEngine {
     socket.on('close', () => {
       this.activeSockets.delete(socket);
       if (this.activeSockets.size === 0 && !this.stopped) {
-        this.opts.onStateChange?.('listening');
+        this.opts.onStateChange?.(this.opts.mode === 'tcp-client' ? 'disconnected' : 'listening');
       }
     });
   }
@@ -240,6 +284,14 @@ export class Hl7MllpEngine {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.clientSocket) {
+      this.clientSocket.destroy();
+      this.clientSocket = null;
+    }
     for (const s of this.activeSockets) {
       s.destroy();
     }

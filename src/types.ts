@@ -28,9 +28,10 @@ export interface InstrumentConfig {
 }
 
 export interface LisConfig {
-  mode?: 'base44' | 'generic-http';
+  mode?: 'base44' | 'mcuhaji' | 'generic-http';
   base44ApiBaseUrl?: string;
   bridgeOperatorEmail?: string;
+  mcuHajiResultStatus?: 'Draft' | 'Menunggu Verifikasi Dokter';
   resultEndpointUrl: string;
   orderQueryEndpointUrl: string;
   apiKey: string;

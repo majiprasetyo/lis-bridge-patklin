@@ -7,6 +7,7 @@ import type {
   TestMappingsConfig,
 } from '../types.ts';
 import { applyUnitConversion, classifyValueType, resolveTestMapping } from './mapping.ts';
+import { classifySampleForHematology } from '../lis/hematology-rules.ts';
 
 export interface MindrayBc20s30sParseOutcome {
   kind: 'result' | 'query' | 'ignored';
@@ -249,6 +250,13 @@ export function parseMindrayBc20s30sMessage(
 
   if (items.length === 0) {
     return { kind: 'ignored' };
+  }
+
+  const classification = classifySampleForHematology(sampleId, patientName, isQc);
+  if (classification.skip) {
+    isQc = true;
+  } else if (classification.suspiciousQc && !comments.includes('dicurigai QC, cek manual')) {
+    comments.push('dicurigai QC, cek manual');
   }
 
   const bloodMode = (deviceMetadata.bloodMode ?? '').toUpperCase();

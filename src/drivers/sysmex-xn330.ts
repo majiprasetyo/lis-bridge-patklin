@@ -5,6 +5,7 @@ import type {
   TestMappingsConfig,
 } from '../types.ts';
 import { applyUnitConversion, classifyValueType, resolveTestMapping } from './mapping.ts';
+import { classifySampleForHematology } from '../lis/hematology-rules.ts';
 
 function extractSysmexSampleId(orderFields: string[]): string {
   // Sysmex XN-L O.3 or O.4 can look like "^^SAMPLE001^M" or "SAMPLE001"
@@ -95,6 +96,13 @@ export function parseSysmexXn330Message(
 
   if (items.length === 0 && comments.length === 0) {
     return null;
+  }
+
+  const classification = classifySampleForHematology(sampleId, patientName, isQc);
+  if (classification.skip) {
+    isQc = true;
+  } else if (classification.suspiciousQc && !comments.includes('dicurigai QC, cek manual')) {
+    comments.push('dicurigai QC, cek manual');
   }
 
   return {

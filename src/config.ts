@@ -21,7 +21,11 @@ export function loadAppConfig(rootDir: string = process.cwd()): AppConfig {
   const raw = fs.readFileSync(configPath, 'utf8');
   const parsed = JSON.parse(raw) as AppConfig;
 
-  if (process.env.LIS_MODE === 'base44' || process.env.LIS_MODE === 'generic-http') {
+  if (
+    process.env.LIS_MODE === 'base44' ||
+    process.env.LIS_MODE === 'mcuhaji' ||
+    process.env.LIS_MODE === 'generic-http'
+  ) {
     parsed.lis.mode = process.env.LIS_MODE;
   }
   if (process.env.BASE44_API_BASE_URL) {

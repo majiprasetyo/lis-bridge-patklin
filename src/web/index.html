@@ -156,6 +156,20 @@
     </div>
 
     <section id="tab-results" class="card">
+      <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:end;justify-content:space-between;margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--border);">
+        <div>
+          <strong style="font-size:0.95rem;">Export Excel Hematologi (Format Form LIS — Darah Rutin + Hitung Jenis 100%)</strong>
+          <div class="meta">Hb, Leukosit, Trombosit, Eritrosit, Hematokrit + Hitung Jenis 6 param (Sysmex XN-330 total 100%; alat 3-part diisi manual) &middot; Sheet <code>Hasil_LIS</code> &amp; <code>Dilewati</code></div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <input id="expFrom" type="date" style="width:150px" title="Dari tanggal (opsional)" />
+          <span class="meta" style="margin:0">s/d</span>
+          <input id="expTo" type="date" style="width:150px" title="Sampai tanggal (opsional)" />
+          <button class="action" onclick="previewHemSummary()" style="background:#334155;color:#f1f5f9;">Ringkasan</button>
+          <button class="action" onclick="downloadHemExcel()" style="background:#22c55e;">Download Excel (.xlsx)</button>
+        </div>
+      </div>
+      <div id="hemSummaryBox" class="hidden" style="margin-bottom:14px;padding:10px 12px;border-radius:8px;background:#0b1220;border:1px solid var(--border);font-size:0.84rem;"></div>
       <table>
         <thead>
           <tr>
@@ -265,6 +279,51 @@
       refreshAll();
     }
 
+    async function reassignOutbox(id, currentSampleId) {
+      const next = prompt(
+        'Masukkan Sample ID / Nomor Registrasi yang benar (mis. MCU-1448-1012-002 atau NAMA 002):',
+        currentSampleId || ''
+      );
+      if (!next || !next.trim()) return;
+      const res = await fetch('/api/outbox/' + id + '/reassign', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sampleId: next.trim() })
+      }).then(r => r.json());
+      if (res.error) alert('Gagal koreksi ID: ' + res.error);
+      refreshAll();
+    }
+
+    function exportQueryString() {
+      const params = new URLSearchParams();
+      const from = document.getElementById('expFrom').value;
+      const to = document.getElementById('expTo').value;
+      if (from) params.set('from', from);
+      if (to) params.set('to', to);
+      const qs = params.toString();
+      return qs ? '?' + qs : '';
+    }
+
+    function downloadHemExcel() {
+      window.location.href = '/api/export/hematology.xlsx' + exportQueryString();
+    }
+
+    async function previewHemSummary() {
+      const box = document.getElementById('hemSummaryBox');
+      box.classList.remove('hidden');
+      box.innerHTML = 'Memuat ringkasan...';
+      const s = await fetch('/api/export/hematology/summary' + exportQueryString()).then(r => r.json());
+      const range = s.dateRange.from ? `${s.dateRange.from} s/d ${s.dateRange.to}` : '-';
+      box.innerHTML = `
+        <div><strong>Rentang tanggal:</strong> ${esc(range)} &middot; <strong>Diproses:</strong> ${s.processedCount} &middot; <strong>Dilewati:</strong> ${s.skippedBackgroundCount} Background, ${s.skippedNonBackgroundCount} non-Background</div>
+        ${s.invalidValueSamples.length ? `<div style="color:var(--amber);margin-top:4px;"><strong>Nilai tidak valid (*****/+++++):</strong> ${s.invalidValueSamples.map(x => esc((x.nama || x.noSampel) + ' (' + x.details.join(', ') + ')')).join('; ')}</div>` : ''}
+        ${s.suspiciousQcSamples.length ? `<div style="color:var(--amber);margin-top:4px;"><strong>Dicurigai QC (cek manual):</strong> ${s.suspiciousQcSamples.map(x => esc(x.nama || x.noSampel)).join(', ')}</div>` : ''}
+        ${s.outOfRangeSamples.length ? `<div style="color:#fda4af;margin-top:4px;"><strong>Di luar rentang normal:</strong> ${s.outOfRangeSamples.slice(0, 10).map(x => esc((x.nama || x.noSampel) + ' [' + x.params.join(', ') + ']')).join('; ')}${s.outOfRangeSamples.length > 10 ? ' ...' : ''}</div>` : ''}
+        ${s.anomalySamples.length ? `<div style="color:var(--red);margin-top:4px;"><strong>Janggal:</strong> ${s.anomalySamples.map(x => esc((x.nama || x.noSampel) + ' (' + x.details.join(', ') + ')')).join('; ')}</div>` : ''}
+        <div class="meta" style="margin-top:6px;">${esc(s.reminder)}</div>
+      `;
+    }
+
     async function submitOrder(e) {
       e.preventDefault();
       const payload = {
@@ -330,7 +389,7 @@
               <td><strong>${esc(r.sample_id)}</strong>${r.is_qc ? '<br/><span class="badge b-muted">QC</span>' : ''}</td>
               <td>${itemsHtml}</td>
               <td>${outboxBadge(r.outbox_status)}${r.last_error ? `<div class="meta" style="color:var(--red)">${esc(r.last_error)}</div>` : ''}</td>
-              <td>${r.outbox_id ? `<button class="action" onclick="retryOutbox(${r.outbox_id})">Retry</button>` : '-'}</td>
+              <td>${r.outbox_id ? `<div style="display:flex;gap:6px;flex-wrap:wrap;"><button class="action" onclick="retryOutbox(${r.outbox_id})">Retry</button><button class="action" style="background:#f59e0b;" onclick="reassignOutbox(${r.outbox_id}, ${esc(JSON.stringify(r.sample_id || ''))})">Koreksi ID</button></div>` : '-'}</td>
             </tr>
           `;
         }).join('') || '<tr><td colspan="6" class="meta">Belum ada hasil masuk.</td></tr>';

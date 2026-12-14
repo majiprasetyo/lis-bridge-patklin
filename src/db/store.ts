@@ -195,6 +195,49 @@ export class BridgeStore {
       .run(now, outboxId);
   }
 
+  updateOutboxSampleIdAndRequeue(outboxId: number, newSampleId: string): { resultId: number; sampleId: string } {
+    const trimmed = newSampleId.trim();
+    if (!trimmed) {
+      throw new Error('Sample ID baru tidak boleh kosong');
+    }
+    const row = this.db
+      .prepare(
+        `SELECT o.result_id, r.sample_id, r.payload_json
+         FROM outbox_queue o
+         JOIN lab_results r ON r.id = o.result_id
+         WHERE o.id = ?`
+      )
+      .get(outboxId) as { result_id: number; sample_id: string; payload_json: string } | undefined;
+
+    if (!row) {
+      throw new Error(`Outbox item #${outboxId} tidak ditemukan`);
+    }
+
+    const payload = JSON.parse(row.payload_json) as NormalizedLabMessage;
+    const originalId = payload.deviceMetadata?.originalSampleId ?? payload.sampleId;
+    payload.deviceMetadata = {
+      ...(payload.deviceMetadata ?? {}),
+      originalSampleId: originalId,
+      reassignedAt: new Date().toISOString(),
+    };
+    payload.sampleId = trimmed;
+    const now = new Date().toISOString();
+
+    this.db
+      .prepare(`UPDATE lab_results SET sample_id = ?, payload_json = ? WHERE id = ?`)
+      .run(trimmed, JSON.stringify(payload), row.result_id);
+
+    this.db
+      .prepare(
+        `UPDATE outbox_queue
+         SET sample_id = ?, status = 'PENDING', attempts = 0, last_error = NULL, next_retry_at = ?, sent_at = NULL
+         WHERE id = ?`
+      )
+      .run(trimmed, now, outboxId);
+
+    return { resultId: row.result_id, sampleId: trimmed };
+  }
+
   upsertPendingOrder(order: LisOrderInfo): void {
     const now = new Date().toISOString();
     this.db
@@ -258,6 +301,18 @@ export class BridgeStore {
       .all(limit) as unknown as Array<
       StoredLabResult & { outbox_status: string; outbox_id: number; attempts: number; last_error: string | null }
     >;
+  }
+
+  listHematologyResults(limit = 5000): StoredLabResult[] {
+    return this.db
+      .prepare(`
+        SELECT *
+        FROM lab_results
+        WHERE driver IN ('sysmex-xn330', 'mindray-bc20s-30s')
+        ORDER BY id ASC
+        LIMIT ?
+      `)
+      .all(limit) as unknown as StoredLabResult[];
   }
 
   getSummaryStats(): {

@@ -1,0 +1,438 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import test from 'node:test';
+import { BridgeStore } from '../src/db/store.ts';
+import {
+  McuHajiAdapter,
+  comparePersonNames,
+  formatMcuHajiValue,
+  mapToMcuHajiFlag,
+  parseNameAndSeqSampleId,
+  pickGenderNormalRange,
+} from '../src/lis/mcuhaji.ts';
+import type { LisConfig, NormalizedLabMessage } from '../src/types.ts';
+
+test('MCU Haji formatters and parsers match production MCU Haji conventions', () => {
+  assert.equal(formatMcuHajiValue('HEM-001', '13.7'), '13,7');
+  assert.equal(formatMcuHajiValue('HEM-002', '5280'), '5.280');
+  assert.equal(formatMcuHajiValue('HEM-003', '5.54'), '5,54');
+  assert.equal(formatMcuHajiValue('HEM-004', '41.5'), '41,5');
+  assert.equal(formatMcuHajiValue('HEM-005', '291000'), '291.000');
+  assert.equal(formatMcuHajiValue('HEM-006', '0.9'), '1');
+  assert.equal(formatMcuHajiValue('HEM-007', '2.7'), '3');
+  assert.equal(formatMcuHajiValue('HEM-009', '53.2'), '53');
+  assert.equal(formatMcuHajiValue('HEM-010', '36.0'), '36');
+  assert.equal(formatMcuHajiValue('HEM-011', '7.2'), '7');
+
+  assert.equal(pickGenderNormalRange('L= 13,2 – 17,3, P= 11,7 – 15,5', 'L'), 'L= 13,2 – 17,3');
+  assert.equal(pickGenderNormalRange('L= 13,2 – 17,3, P= 11,7 – 15,5', 'P'), 'P= 11,7 – 15,5');
+  assert.equal(pickGenderNormalRange('4.000 – 10.000', 'L'), '4.000 – 10.000');
+
+  assert.deepEqual(parseNameAndSeqSampleId('ASEP MULYANA 037'), {
+    namePart: 'ASEP MULYANA',
+    seqDigits: '037',
+  });
+  assert.deepEqual(parseNameAndSeqSampleId('EVA FITRIYATIN 2'), {
+    namePart: 'EVA FITRIYATIN',
+    seqDigits: '002',
+  });
+  assert.deepEqual(parseNameAndSeqSampleId('IR. MUGNI 23A'), {
+    namePart: 'IR MUGNI',
+    seqDigits: '023',
+  });
+  assert.deepEqual(parseNameAndSeqSampleId('DEDEH S 22A'), {
+    namePart: 'DEDEH S',
+    seqDigits: '022',
+  });
+  assert.deepEqual(parseNameAndSeqSampleId('MASLIHATI 24 A'), {
+    namePart: 'MASLIHATI',
+    seqDigits: '024',
+  });
+  assert.deepEqual(parseNameAndSeqSampleId('NATI 017AB'), {
+    namePart: 'NATI',
+    seqDigits: '017',
+  });
+
+  // Abbreviated trailing initial & typo matching
+  assert.equal(comparePersonNames('DEDEH S', 'DEDEH SETIAWATI').similarity, 1);
+  assert.equal(comparePersonNames('DEDE N', 'DEDE NURMAULUDIN S.Pd').similarity, 1);
+  assert.ok(comparePersonNames('IR MUGNI', 'IR. MUGTI ROSADI').similarity >= 0.85);
+
+  assert.equal(mapToMcuHajiFlag('N'), 'Normal');
+  assert.equal(mapToMcuHajiFlag('H'), 'H');
+  assert.equal(mapToMcuHajiFlag('L'), 'L');
+  assert.equal(mapToMcuHajiFlag('HH'), 'Critical');
+  assert.equal(mapToMcuHajiFlag('A'), 'Abnormal');
+});
+
+test('MCU Haji adapter resolves "ASEP MULYANA 037", writes Draft results, updates items, and never overwrites locked results', async () => {
+  const createdResults: Array<Record<string, unknown>> = [];
+  const updatedItems: Array<{ id: string; body: Record<string, unknown> }> = [];
+  const updatedResults: Array<{ id: string; body: Record<string, unknown> }> = [];
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : undefined;
+
+    res.setHeader('content-type', 'application/json');
+
+    if (req.method === 'GET' && url.pathname === '/api/entities/Sample') {
+      res.end(JSON.stringify([]));
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/PendaftaranMCU') {
+      const q = JSON.parse(url.searchParams.get('q') ?? '{}');
+      if (q.jemaah_id === 'jmh-1') {
+        res.end(
+          JSON.stringify([
+            {
+              id: 'pend-1',
+              id_pendaftaran: 'PM-1448-0912-037',
+              jemaah_id: 'jmh-1',
+              nomor_registrasi: 'MCU-1448-0912-037',
+              tanggal_registrasi: '2026-12-09',
+              puskesmas_pengirim: 'CIBATU',
+              status: 'Pemeriksaan Berlangsung',
+            },
+          ])
+        );
+        return;
+      }
+      res.end(JSON.stringify([]));
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/JemaahHaji') {
+      res.end(
+        JSON.stringify([
+          {
+            id: 'jmh-1',
+            id_jemaah: 'JMH-1448-0811',
+            nama_jemaah: 'ASEP MULYANA',
+            jenis_kelamin: 'L',
+            puskesmas: 'CIBATU',
+          },
+        ])
+      );
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/MasterTest') {
+      res.end(
+        JSON.stringify([
+          {
+            id: 'mt-hb',
+            kode: 'HEM-001',
+            name: 'Hemoglobin',
+            category: 'Hematologi',
+            unit: 'g/dL',
+            normal_range: 'L= 13,2 – 17,3, P= 11,7 – 15,5',
+            method: 'Impedance',
+          },
+          {
+            id: 'mt-wbc',
+            kode: 'HEM-002',
+            name: 'Hitung Jumlah Leukosit',
+            category: 'Hematologi',
+            unit: '/µL',
+            normal_range: '4.000 – 10.000',
+            method: 'Impedance',
+          },
+          {
+            id: 'mt-plt',
+            kode: 'HEM-005',
+            name: 'Hitung Jumlah Trombosit',
+            category: 'Hematologi',
+            unit: '/µL',
+            normal_range: '150.000 – 400.000',
+            method: 'Impedance',
+          },
+        ])
+      );
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/MCUPemeriksaanItem') {
+      res.end(
+        JSON.stringify([
+          { id: 'item-hb', pendaftaran_id: 'pend-1', test_id: 'mt-hb', kode: 'HEM-001', nama: 'Hemoglobin', kelompok: 'Hematologi', status: 'Belum' },
+          { id: 'item-wbc', pendaftaran_id: 'pend-1', test_id: 'mt-wbc', kode: 'HEM-002', nama: 'Hitung Jumlah Leukosit', kelompok: 'Hematologi', status: 'Valid' },
+          { id: 'item-plt', pendaftaran_id: 'pend-1', test_id: 'mt-plt', kode: 'HEM-005', nama: 'Hitung Jumlah Trombosit', kelompok: 'Hematologi', status: 'Dalam pemeriksaan' },
+        ])
+      );
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/TestResult') {
+      res.end(
+        JSON.stringify([
+          // WBC is already verified & locked -> MUST NOT be overwritten
+          { id: 'tr-wbc', registration_id: 'pend-1', test_id: 'mt-wbc', test_name: 'Hitung Jumlah Leukosit', status: 'Terverifikasi', is_locked: true },
+        ])
+      );
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/entities/TestResult') {
+      createdResults.push(body);
+      res.end(JSON.stringify({ id: 'tr-new-' + createdResults.length, ...body }));
+      return;
+    }
+    if (req.method === 'PUT' && url.pathname.startsWith('/api/entities/TestResult/')) {
+      updatedResults.push({ id: url.pathname.split('/').pop()!, body });
+      res.end(JSON.stringify({ id: url.pathname.split('/').pop(), ...body }));
+      return;
+    }
+    if (req.method === 'PUT' && url.pathname.startsWith('/api/entities/MCUPemeriksaanItem/')) {
+      updatedItems.push({ id: url.pathname.split('/').pop()!, body });
+      res.end(JSON.stringify({ id: url.pathname.split('/').pop(), ...body }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end(JSON.stringify({ detail: 'Not found' }));
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+  try {
+    const adapter = new McuHajiAdapter();
+    const cfg: LisConfig = {
+      mode: 'mcuhaji',
+      base44ApiBaseUrl: `http://127.0.0.1:${port}/api/entities`,
+      bridgeOperatorEmail: 'bridge@labkespurwakarta.com',
+      mcuHajiResultStatus: 'Draft',
+      resultEndpointUrl: '',
+      orderQueryEndpointUrl: '',
+      apiKey: 'test-token',
+      timeoutMs: 5000,
+      retryIntervalMs: 5000,
+      maxRetries: 3,
+      forwardQcResults: false,
+    };
+
+    const msg: NormalizedLabMessage = {
+      instrumentId: 'sysmex-xn330-1',
+      instrumentName: 'Sysmex XN-330',
+      driver: 'sysmex-xn330',
+      protocol: 'ASTM',
+      receivedAt: new Date().toISOString(),
+      sampleId: 'ASEP MULYANA 037',
+      isQc: false,
+      comments: [],
+      deviceMetadata: {},
+      items: [
+        { rawCode: 'HGB', lisCode: 'HB', name: 'Hemoglobin', value: '13.7', unit: 'g/dL', abnormalFlag: 'N', valueType: 'numeric', completedAt: '20261209125138', unmapped: false },
+        { rawCode: 'WBC', lisCode: 'LEU', name: 'Leukosit', value: '5280', unit: '/mm3', abnormalFlag: 'N', valueType: 'numeric', completedAt: '20261209125138', unmapped: false },
+        { rawCode: 'PLT', lisCode: 'TROM', name: 'Trombosit', value: '291000', unit: '/mm3', abnormalFlag: 'N', valueType: 'numeric', completedAt: '20261209125138', unmapped: false },
+      ],
+    };
+
+    const fetchJson = async (u: string, init: { method: 'GET' | 'POST' | 'PUT' | 'PATCH'; body?: unknown }) => {
+      const r = await fetch(u, {
+        method: init.method,
+        headers: { 'content-type': 'application/json', authorization: 'Bearer test-token' },
+        body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      });
+      const json = await r.json();
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return { status: r.status, json };
+    };
+
+    const out = await adapter.deliverMessage(cfg, msg, fetchJson);
+    assert.equal(out.nomorRegistrasi, 'MCU-1448-0912-037');
+    assert.equal(out.writtenCount, 2); // HB + PLT
+    assert.equal(out.skippedLockedCount, 1); // WBC skipped because locked/verified
+    assert.equal(updatedResults.length, 0);
+
+    assert.equal(createdResults.length, 2);
+    const hb = createdResults.find((r) => r.test_name === 'Hemoglobin');
+    assert.ok(hb);
+    assert.equal(hb.result_value, '13,7');
+    assert.equal(hb.normal_range, 'L= 13,2 – 17,3');
+    assert.equal(hb.status, 'Draft');
+    assert.equal(hb.flag, 'Normal');
+    assert.equal(hb.registration_number, 'MCU-1448-0912-037');
+
+    const plt = createdResults.find((r) => r.test_name === 'Hitung Jumlah Trombosit');
+    assert.ok(plt);
+    assert.equal(plt.result_value, '291.000');
+    assert.equal(plt.unit, '/µL');
+    assert.equal(plt.status, 'Draft');
+
+    assert.equal(updatedItems.length, 2);
+    assert.ok(updatedItems.every((u) => u.body.status === 'Hasil tersedia'));
+  } finally {
+    server.close();
+  }
+});
+
+test('Safe fuzzy matching tolerates minor typos with matching sequence, rejects wrong names and ambiguous candidates', async () => {
+  const evaCmp = comparePersonNames('EVA FITRIATIN', 'EVA FITRIYATIN');
+  assert.equal(evaCmp.distance, 1);
+  assert.ok(evaCmp.similarity >= 0.9);
+
+  const truncCmp = comparePersonNames('ASEP GUMILR', 'ASEP GUMILAR, DRS. MSI');
+  assert.equal(truncCmp.distance, 1);
+  assert.ok(truncCmp.similarity >= 0.9);
+
+  const wrongCmp = comparePersonNames('ORANG LAIN', 'EVA FITRIYATIN');
+  assert.ok(wrongCmp.similarity < 0.5);
+
+  const created: Array<Record<string, unknown>> = [];
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : undefined;
+    res.setHeader('content-type', 'application/json');
+
+    if (req.method === 'GET' && url.pathname === '/api/entities/Sample') return res.end('[]');
+    if (req.method === 'GET' && url.pathname === '/api/entities/JemaahHaji') {
+      return res.end(
+        JSON.stringify([
+          { id: 'j-eva', nama_jemaah: 'EVA FITRIYATIN', jenis_kelamin: 'P', puskesmas: 'MUNJULJAYA' },
+          { id: 'j-siti1', nama_jemaah: 'SITI AMINAH', jenis_kelamin: 'P', puskesmas: 'CIBATU' },
+          { id: 'j-siti2', nama_jemaah: 'SITI AMINA', jenis_kelamin: 'P', puskesmas: 'CIBATU' },
+        ])
+      );
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/PendaftaranMCU') {
+      const q = JSON.parse(url.searchParams.get('q') ?? '{}');
+      if (q.jemaah_id === 'j-eva') {
+        return res.end(JSON.stringify([{ id: 'p-eva', jemaah_id: 'j-eva', nomor_registrasi: 'MCU-1448-1012-002', tanggal_registrasi: '2026-12-10' }]));
+      }
+      if (q.jemaah_id === 'j-siti1') {
+        return res.end(JSON.stringify([{ id: 'p-s1', jemaah_id: 'j-siti1', nomor_registrasi: 'MCU-1448-1012-005', tanggal_registrasi: '2026-12-10' }]));
+      }
+      if (q.jemaah_id === 'j-siti2') {
+        return res.end(JSON.stringify([{ id: 'p-s2', jemaah_id: 'j-siti2', nomor_registrasi: 'MCU-1448-1012-005', tanggal_registrasi: '2026-12-10' }]));
+      }
+      return res.end('[]');
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/MasterTest') {
+      return res.end(
+        JSON.stringify([
+          { id: 'mt-uri-eri', kode: 'URI-015', name: 'Eri', unit: '/LPB', category: 'Urine Lengkap' },
+          { id: 'mt-hb', kode: 'HEM-001', name: 'Hemoglobin', unit: 'g/dL', category: 'Hematologi' },
+          { id: 'mt-rbc', kode: 'HEM-003', name: 'Hitung Jumlah Eritrosit', unit: 'juta/µL', category: 'Hematologi' },
+        ])
+      );
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/MCUPemeriksaanItem') {
+      return res.end(
+        JSON.stringify([
+          // Urine "Eri" listed BEFORE HEM-003 to ensure blood RBC (lisCode="ERI") NEVER collides with URI-015
+          { id: 'i-uri-eri', pendaftaran_id: 'p-eva', test_id: 'mt-uri-eri', kode: 'URI-015', nama: 'Eri', kelompok: 'Urine Lengkap', status: 'Belum' },
+          { id: 'i-hb', pendaftaran_id: 'p-eva', test_id: 'mt-hb', kode: 'HEM-001', nama: 'Hemoglobin', kelompok: 'Hematologi', status: 'Belum' },
+          { id: 'i-rbc', pendaftaran_id: 'p-eva', test_id: 'mt-rbc', kode: 'HEM-003', nama: 'Hitung Jumlah Eritrosit', kelompok: 'Hematologi', status: 'Belum' },
+        ])
+      );
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/TestResult') return res.end('[]');
+    if (req.method === 'POST' && url.pathname === '/api/entities/TestResult') {
+      created.push(body);
+      return res.end(JSON.stringify({ id: 'tr-1', ...body }));
+    }
+    if (req.method === 'PUT' && url.pathname.startsWith('/api/entities/MCUPemeriksaanItem/')) {
+      return res.end(JSON.stringify({ ok: true }));
+    }
+    res.statusCode = 404;
+    res.end('{}');
+  });
+
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const port = (server.address() as { port: number }).port;
+  try {
+    const adapter = new McuHajiAdapter();
+    const cfg: LisConfig = {
+      mode: 'mcuhaji',
+      base44ApiBaseUrl: `http://127.0.0.1:${port}/api/entities`,
+      mcuHajiResultStatus: 'Draft',
+      resultEndpointUrl: '',
+      orderQueryEndpointUrl: '',
+      apiKey: 'tok',
+      timeoutMs: 5000,
+      retryIntervalMs: 5000,
+      maxRetries: 3,
+      forwardQcResults: false,
+    };
+    const fetchJson = async (u: string, init: { method: 'GET' | 'POST' | 'PUT' | 'PATCH'; body?: unknown }) => {
+      const r = await fetch(u, {
+        method: init.method,
+        headers: { 'content-type': 'application/json' },
+        body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      });
+      return { status: r.status, json: await r.json() };
+    };
+    const mkMsg = (sampleId: string): NormalizedLabMessage => ({
+      instrumentId: 'sysmex-xn330-1',
+      instrumentName: 'Sysmex XN-330',
+      driver: 'sysmex-xn330',
+      protocol: 'ASTM',
+      receivedAt: '2026-12-10T07:00:00.000Z',
+      sampleId,
+      isQc: false,
+      comments: [],
+      deviceMetadata: {},
+      items: [
+        { rawCode: 'HGB', lisCode: 'HB', name: 'Hemoglobin', value: '12.5', unit: 'g/dL', valueType: 'numeric', completedAt: '20261210090000', unmapped: false },
+        { rawCode: 'RBC', lisCode: 'ERI', name: 'Eritrosit', value: '4.85', unit: 'juta/mm3', valueType: 'numeric', completedAt: '20261210090000', unmapped: false },
+      ],
+    });
+
+    // 1. Typo "EVA FITRIATIN 002" matches EVA FITRIYATIN (MCU-1448-1012-002) with fuzzy note AND writes HEM-003 (not URI-015 "Eri")
+    const out = await adapter.deliverMessage(cfg, mkMsg('EVA FITRIATIN 002'), fetchJson);
+    assert.equal(out.nomorRegistrasi, 'MCU-1448-1012-002');
+    assert.equal(created.length, 2);
+    assert.ok(created.some((r) => r.test_name === 'Hitung Jumlah Eritrosit' && r.result_value === '4,85'));
+    assert.match(String(created[0].notes), /Cocok fuzzy.*EVA FITRIATIN 002.*EVA FITRIYATIN.*cek manual/);
+
+    // 2. Totally different name with same -002 must NOT match EVA FITRIYATIN
+    await assert.rejects(
+      () => adapter.deliverMessage(cfg, mkMsg('ORANG LAIN 002'), fetchJson),
+      /tidak ditemukan/
+    );
+
+    // 3. Ambiguous fuzzy match (two near-identical names on same seq -005) must be rejected safely
+    await assert.rejects(
+      () => adapter.deliverMessage(cfg, mkMsg('SITI AMINAA 005'), fetchJson),
+      /mirip dengan lebih dari 1 jemaah/
+    );
+  } finally {
+    server.close();
+  }
+});
+
+test('BridgeStore.updateOutboxSampleIdAndRequeue updates sampleId, preserves originalSampleId, and requeues', () => {
+  const store = new BridgeStore(':memory:');
+  try {
+    const saved = store.saveLabResult(
+      {
+        instrumentId: 'sysmex-xn330-1',
+        instrumentName: 'Sysmex XN-330',
+        driver: 'sysmex-xn330',
+        protocol: 'ASTM',
+        receivedAt: new Date().toISOString(),
+        sampleId: 'TYPO PARAH 002',
+        isQc: false,
+        items: [],
+        comments: [],
+        deviceMetadata: {},
+      },
+      false
+    );
+    store.markOutboxRetry(saved.outboxId, 10, 10, 'tidak ditemukan', 60_000);
+
+    const updated = store.updateOutboxSampleIdAndRequeue(saved.outboxId, 'MCU-1448-1012-002');
+    assert.equal(updated.sampleId, 'MCU-1448-1012-002');
+
+    const rows = store.listResults(5);
+    assert.equal(rows[0].sample_id, 'MCU-1448-1012-002');
+    assert.equal(rows[0].outbox_status, 'PENDING');
+    assert.equal(rows[0].attempts, 0);
+    const payload = JSON.parse(rows[0].payload_json) as NormalizedLabMessage;
+    assert.equal(payload.sampleId, 'MCU-1448-1012-002');
+    assert.equal(payload.deviceMetadata.originalSampleId, 'TYPO PARAH 002');
+  } finally {
+    store.close();
+  }
+});

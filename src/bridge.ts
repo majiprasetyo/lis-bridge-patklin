@@ -161,8 +161,10 @@ export class LisBridgeApp {
   private async startHl7Instrument(inst: InstrumentConfig): Promise<void> {
     const engine = new Hl7MllpEngine({
       instrumentId: inst.id,
+      mode: inst.transport === 'tcp-client' ? 'tcp-client' : 'tcp-server',
       host: inst.host ?? '0.0.0.0',
       port: inst.port ?? (inst.driver === 'mindray-bc20s-30s' ? 5150 : 5200),
+      reconnectIntervalMs: Number(inst.options?.reconnectIntervalMs ?? 5000),
       receivingApp: String(inst.options?.receivingApp ?? 'LIS-BRIDGE'),
       receivingFacility: String(inst.options?.receivingFacility ?? 'PATKLIN'),
       ignoreHeartbeatByte: inst.options?.ignoreHeartbeatByte !== false,
