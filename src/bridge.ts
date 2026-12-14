@@ -7,6 +7,12 @@ import {
   buildMindrayBc20s30sOrrResponse,
   parseMindrayBc20s30sMessage,
 } from './drivers/mindray-bc20s-30s.ts';
+import {
+  buildMindrayBsChemAstmOrderResponse,
+  buildMindrayBsChemQueryResponses,
+  parseMindrayBsChemAstmMessage,
+  parseMindrayBsChemHl7Message,
+} from './drivers/mindray-bs-chem.ts';
 import { parseMindrayUa600Block } from './drivers/mindray-ua600.ts';
 import { parseSdBiosensorF200Message } from './drivers/sdbiosensor-f200.ts';
 import { parseSysmexXn330Message } from './drivers/sysmex-xn330.ts';
@@ -85,9 +91,17 @@ export class LisBridgeApp {
 
       if (!inst.enabled) continue;
 
-      if (inst.driver === 'sysmex-xn330' || inst.driver === 'diasys-r910') {
+      if (
+        inst.driver === 'sysmex-xn330' ||
+        inst.driver === 'diasys-r910' ||
+        (inst.driver === 'mindray-bs-chem' && String(inst.options?.protocol ?? 'hl7').toLowerCase() === 'astm')
+      ) {
         await this.startAstmInstrument(inst);
-      } else if (inst.driver === 'sdbiosensor-f200' || inst.driver === 'mindray-bc20s-30s') {
+      } else if (
+        inst.driver === 'sdbiosensor-f200' ||
+        inst.driver === 'mindray-bc20s-30s' ||
+        inst.driver === 'mindray-bs-chem'
+      ) {
         await this.startHl7Instrument(inst);
       } else if (inst.driver === 'mindray-ua600') {
         await this.startAsciiInstrument(inst);
@@ -138,6 +152,22 @@ export class LisBridgeApp {
           return;
         }
 
+        if (inst.driver === 'mindray-bs-chem') {
+          const outcome = parseMindrayBsChemAstmMessage(records, inst, this.mappings);
+          if (outcome.kind === 'query' && outcome.querySampleIds) {
+            for (const sid of outcome.querySampleIds) {
+              const order = await this.forwarder.lookupOrderForSample(sid, inst.driver);
+              const replyRecords = buildMindrayBsChemAstmOrderResponse(order, sid, outcome.senderId);
+              this.store.logRaw(inst.id, 'OUT', 'ASTM-ORDER-REPLY', replyRecords.join('\n'));
+              await ctx.sendRecords(replyRecords);
+            }
+          } else if (outcome.kind === 'result' && outcome.result) {
+            outcome.result.rawLogId = rawLogId;
+            await this.forwarder.enqueueAndTrySend(outcome.result);
+          }
+          return;
+        }
+
         // DiaSys respons 910 (Bidirectional: Result OR IDEE Host Query)
         const outcome = parseDiasysR910Message(records, inst, this.mappings);
         if (outcome.kind === 'query' && outcome.querySampleIds) {
@@ -163,7 +193,13 @@ export class LisBridgeApp {
       instrumentId: inst.id,
       mode: inst.transport === 'tcp-client' ? 'tcp-client' : 'tcp-server',
       host: inst.host ?? '0.0.0.0',
-      port: inst.port ?? (inst.driver === 'mindray-bc20s-30s' ? 5150 : 5200),
+      port:
+        inst.port ??
+        (inst.driver === 'mindray-bc20s-30s'
+          ? 5150
+          : inst.driver === 'mindray-bs-chem'
+          ? 5250
+          : 5200),
       reconnectIntervalMs: Number(inst.options?.reconnectIntervalMs ?? 5000),
       receivingApp: String(inst.options?.receivingApp ?? 'LIS-BRIDGE'),
       receivingFacility: String(inst.options?.receivingFacility ?? 'PATKLIN'),
@@ -179,13 +215,41 @@ export class LisBridgeApp {
         });
       },
       onMessage: async (hl7) => {
-        const msgTag = hl7.messageType.toUpperCase().startsWith('ORM') ? 'HL7-ORM' : 'HL7-ORU';
+        const msgUpper = hl7.messageType.toUpperCase();
+        const msgTag = msgUpper.startsWith('ORM')
+          ? 'HL7-ORM'
+          : msgUpper.startsWith('QRY')
+          ? 'HL7-QRY'
+          : msgUpper.startsWith('ACK')
+          ? 'HL7-ACK'
+          : 'HL7-ORU';
         const rawLogId = this.store.logRaw(inst.id, 'IN', msgTag, hl7.raw);
         const cur = this.statuses.get(inst.id);
         this.updateStatus(inst.id, {
           lastActivityAt: new Date().toISOString(),
           messagesReceived: (cur?.messagesReceived ?? 0) + 1,
         });
+
+        if (inst.driver === 'mindray-bs-chem') {
+          const outcome = parseMindrayBsChemHl7Message(hl7, inst, this.mappings);
+          if (outcome.kind === 'ack') {
+            return null;
+          }
+          if (outcome.kind === 'query') {
+            const sid = outcome.querySampleId ?? '';
+            const order = sid ? await this.forwarder.lookupOrderForSample(sid, inst.driver) : null;
+            const replies = buildMindrayBsChemQueryResponses(hl7, order, sid);
+            for (const r of replies) {
+              this.store.logRaw(inst.id, 'OUT', 'HL7-DSR', r);
+            }
+            return replies;
+          }
+          if (outcome.kind === 'result' && outcome.result) {
+            outcome.result.rawLogId = rawLogId;
+            await this.forwarder.enqueueAndTrySend(outcome.result);
+          }
+          return outcome.ack;
+        }
 
         if (inst.driver === 'mindray-bc20s-30s') {
           const outcome = parseMindrayBc20s30sMessage(hl7, inst, this.mappings);

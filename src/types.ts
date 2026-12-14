@@ -3,7 +3,8 @@ export type DriverType =
   | 'diasys-r910'
   | 'sdbiosensor-f200'
   | 'mindray-ua600'
-  | 'mindray-bc20s-30s';
+  | 'mindray-bc20s-30s'
+  | 'mindray-bs-chem';
 
 export type TransportType = 'tcp-server' | 'tcp-client' | 'serial';
 

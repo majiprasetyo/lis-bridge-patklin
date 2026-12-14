@@ -120,10 +120,15 @@ export interface Hl7MllpEngineOptions {
   ignoreHeartbeatByte?: boolean;
   onRaw?: (direction: 'IN' | 'OUT', data: Buffer) => void;
   /**
-   * Optional return value: if a non-empty HL7 string is returned (e.g. ORR^O02 for ORM^O01),
-   * it will be wrapped in MLLP and sent instead of the default ACK^R01.
+   * Optional return value:
+   * - `string`: wrapped in MLLP and sent instead of the default ACK^R01 (e.g. ORR^O02 or custom ACK).
+   * - `string[]`: each HL7 message is wrapped in MLLP and sent in order (e.g. [QCK^Q02, DSR^Q03]).
+   * - `null`: send NO reply (e.g. when receiving ACK^Q03 from the analyzer).
+   * - `undefined`: send the default ACK^R01.
    */
-  onMessage: (msg: ParsedHl7Message) => Promise<string | void> | string | void;
+  onMessage: (
+    msg: ParsedHl7Message
+  ) => Promise<string | string[] | null | void> | string | string[] | null | void;
   onStateChange?: (state: 'listening' | 'connected' | 'disconnected' | 'error', detail?: string) => void;
 }
 
@@ -254,19 +259,30 @@ export class Hl7MllpEngine {
     const parsed = parseHl7Message(rawMsg);
     try {
       const customReply = await this.opts.onMessage(parsed);
-      const replyText =
-        typeof customReply === 'string' && customReply.trim().length > 0
-          ? customReply
-          : buildHl7Ack(
-              parsed,
-              'AA',
-              'Message Accepted',
-              this.opts.receivingApp,
-              this.opts.receivingFacility
-            );
-      const framed = wrapMllp(replyText);
-      this.opts.onRaw?.('OUT', framed);
-      socket.write(framed);
+      if (customReply === null) {
+        return;
+      }
+      let replies: string[];
+      if (Array.isArray(customReply)) {
+        replies = customReply.filter((r) => typeof r === 'string' && r.trim().length > 0);
+      } else if (typeof customReply === 'string' && customReply.trim().length > 0) {
+        replies = [customReply];
+      } else {
+        replies = [
+          buildHl7Ack(
+            parsed,
+            'AA',
+            'Message Accepted',
+            this.opts.receivingApp,
+            this.opts.receivingFacility
+          ),
+        ];
+      }
+      for (const replyText of replies) {
+        const framed = wrapMllp(replyText);
+        this.opts.onRaw?.('OUT', framed);
+        socket.write(framed);
+      }
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       const nack = buildHl7Ack(
