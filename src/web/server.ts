@@ -3,17 +3,44 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { LisBridgeApp } from '../bridge.ts';
+import { buildAutofillList } from '../lis/autofill.ts';
 import { buildHematologyExcelBuffer, prepareHematologyDataset } from '../lis/hematology-export.ts';
 import type { LisOrderInfo, NormalizedLabMessage } from '../types.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DASHBOARD_HTML_PATH = path.join(__dirname, 'index.html');
 
-function sendJson(res: http.ServerResponse, statusCode: number, data: unknown): void {
+function isAllowedCorsOrigin(origin: string | undefined): boolean {
+  if (!origin) return false;
+  if (origin === 'https://elabkesda-purwakarta.epuskesmas.id') return true;
+  if (origin.startsWith('chrome-extension://') || origin.startsWith('edge-extension://')) return true;
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return true;
+  return false;
+}
+
+function getCorsHeaders(req: http.IncomingMessage): Record<string, string> {
+  const origin = req.headers.origin;
+  if (!isAllowedCorsOrigin(origin)) return {};
+  return {
+    'access-control-allow-origin': origin!,
+    'access-control-allow-methods': 'GET, POST, OPTIONS',
+    'access-control-allow-headers': 'content-type',
+    'access-control-allow-private-network': 'true',
+    vary: 'Origin',
+  };
+}
+
+function sendJson(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  statusCode: number,
+  data: unknown
+): void {
   const body = JSON.stringify(data);
   res.writeHead(statusCode, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(body),
+    ...getCorsHeaders(req),
   });
   res.end(body);
 }
@@ -41,6 +68,13 @@ export class WebDashboardServer {
       try {
         const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
 
+        if (req.method === 'OPTIONS') {
+          const cors = getCorsHeaders(req);
+          res.writeHead(204, cors);
+          res.end();
+          return;
+        }
+
         if (req.method === 'GET' && url.pathname === '/') {
           res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
           res.end(html);
@@ -48,11 +82,26 @@ export class WebDashboardServer {
         }
 
         if (req.method === 'GET' && url.pathname === '/api/status') {
-          sendJson(res, 200, {
+          sendJson(req, res, 200, {
             now: new Date().toISOString(),
             lisEndpoint: this.app.forwarder.getActiveEndpointLabel(),
             stats: this.app.store.getSummaryStats(),
             instruments: this.app.getStatuses(),
+          });
+          return;
+        }
+
+        if (req.method === 'GET' && url.pathname === '/api/autofill/results') {
+          const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') ?? 40) || 40));
+          const q = url.searchParams.get('q') || undefined;
+          const includeQc = url.searchParams.get('includeQc') === '1';
+          const fetchLimit = Math.min(500, Math.max(limit * 4, 120));
+          const stored = this.app.store.listResults(fetchLimit);
+          const results = buildAutofillList(stored, { q, limit, includeQc });
+          sendJson(req, res, 200, {
+            now: new Date().toISOString(),
+            count: results.length,
+            results,
           });
           return;
         }
@@ -63,7 +112,7 @@ export class WebDashboardServer {
           const stored = this.app.store.listHematologyResults(5000);
           const messages = stored.map((r) => JSON.parse(r.payload_json) as NormalizedLabMessage);
           const { summary } = prepareHematologyDataset(messages, { fromDate, toDate });
-          sendJson(res, 200, summary);
+          sendJson(req, res, 200, summary);
           return;
         }
 
@@ -91,14 +140,14 @@ export class WebDashboardServer {
             ...r,
             payload: JSON.parse(r.payload_json),
           }));
-          sendJson(res, 200, { results: rows });
+          sendJson(req, res, 200, { results: rows });
           return;
         }
 
         if (req.method === 'GET' && url.pathname === '/api/raw-logs') {
           const limit = Math.min(200, Number(url.searchParams.get('limit') ?? 60));
           const instrumentId = url.searchParams.get('instrumentId') || undefined;
-          sendJson(res, 200, { logs: this.app.store.listRawLogs(limit, instrumentId) });
+          sendJson(req, res, 200, { logs: this.app.store.listRawLogs(limit, instrumentId) });
           return;
         }
 
@@ -106,12 +155,12 @@ export class WebDashboardServer {
           const parts = url.pathname.split('/');
           const outboxId = Number(parts[3]);
           if (Number.isNaN(outboxId)) {
-            sendJson(res, 400, { error: 'Invalid outboxId' });
+            sendJson(req, res, 400, { error: 'Invalid outboxId' });
             return;
           }
           this.app.store.requeueOutboxItem(outboxId);
           void this.app.forwarder.flushOnce();
-          sendJson(res, 200, { ok: true, outboxId });
+          sendJson(req, res, 200, { ok: true, outboxId });
           return;
         }
 
@@ -119,30 +168,30 @@ export class WebDashboardServer {
           const parts = url.pathname.split('/');
           const outboxId = Number(parts[3]);
           if (Number.isNaN(outboxId)) {
-            sendJson(res, 400, { error: 'Invalid outboxId' });
+            sendJson(req, res, 400, { error: 'Invalid outboxId' });
             return;
           }
           const body = (await readJsonBody(req)) as { sampleId?: string };
           const newSampleId = String(body.sampleId ?? '').trim();
           if (!newSampleId) {
-            sendJson(res, 400, { error: 'sampleId wajib diisi' });
+            sendJson(req, res, 400, { error: 'sampleId wajib diisi' });
             return;
           }
           const updated = this.app.store.updateOutboxSampleIdAndRequeue(outboxId, newSampleId);
           void this.app.forwarder.flushOnce();
-          sendJson(res, 200, { ok: true, outboxId, ...updated });
+          sendJson(req, res, 200, { ok: true, outboxId, ...updated });
           return;
         }
 
         if (req.method === 'GET' && url.pathname === '/api/orders') {
-          sendJson(res, 200, { orders: this.app.store.listPendingOrders(50) });
+          sendJson(req, res, 200, { orders: this.app.store.listPendingOrders(50) });
           return;
         }
 
         if (req.method === 'POST' && url.pathname === '/api/orders') {
           const body = (await readJsonBody(req)) as Partial<LisOrderInfo>;
           if (!body.sampleId || !Array.isArray(body.tests) || body.tests.length === 0) {
-            sendJson(res, 400, { error: 'sampleId dan tests[] wajib diisi' });
+            sendJson(req, res, 400, { error: 'sampleId dan tests[] wajib diisi' });
             return;
           }
           const order: LisOrderInfo = {
@@ -157,13 +206,13 @@ export class WebDashboardServer {
             tests: body.tests.map((t) => String(t).trim()).filter(Boolean),
           };
           this.app.store.upsertPendingOrder(order);
-          sendJson(res, 201, { ok: true, order });
+          sendJson(req, res, 201, { ok: true, order });
           return;
         }
 
-        sendJson(res, 404, { error: 'Not Found' });
+        sendJson(req, res, 404, { error: 'Not Found' });
       } catch (err) {
-        sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+        sendJson(req, res, 500, { error: err instanceof Error ? err.message : String(err) });
       }
     });
 

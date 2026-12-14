@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "LIS Bridge Patklin — Autofill eLabkesda",
+  "version": "1.0.0",
+  "description": "Autofill 1-klik hasil alat hematologi & lab dari LIS Bridge Patklin (localhost:3000) ke form e-Laboratorium Purwakarta tanpa auto-simpan.",
+  "permissions": [
+    "activeTab",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://elabkesda-purwakarta.epuskesmas.id/*",
+    "http://localhost:3000/*",
+    "http://127.0.0.1:3000/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "LIS Bridge Patklin — Autofill eLabkesda"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://elabkesda-purwakarta.epuskesmas.id/laboratorium/edit*"
+      ],
+      "js": [
+        "filler.js",
+        "widget.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
