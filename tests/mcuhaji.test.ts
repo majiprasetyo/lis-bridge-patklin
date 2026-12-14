@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
 import { BridgeStore } from '../src/db/store.ts';
+import { LisForwarder } from '../src/lis/forwarder.ts';
 import {
   McuHajiAdapter,
   comparePersonNames,
@@ -434,5 +435,159 @@ test('BridgeStore.updateOutboxSampleIdAndRequeue updates sampleId, preserves ori
     assert.equal(payload.deviceMetadata.originalSampleId, 'TYPO PARAH 002');
   } finally {
     store.close();
+  }
+});
+
+test('Dual mode routes LK-... and unprefixed general patients to LIS Umum (with DIFF-BAT 100%) and MCU-... to MCU Haji Base44', async () => {
+  const mcuResults: Array<Record<string, unknown>> = [];
+  const generalResults: Array<Record<string, unknown>> = [];
+
+  const mcuServer = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : undefined;
+    res.setHeader('content-type', 'application/json');
+
+    if (req.method === 'GET' && url.pathname === '/api/entities/Sample') return res.end('[]');
+    if (req.method === 'GET' && url.pathname === '/api/entities/PendaftaranMCU') {
+      const q = JSON.parse(url.searchParams.get('q') ?? '{}');
+      if (q.nomor_registrasi === 'MCU-1448-1112-003') {
+        return res.end(JSON.stringify([{ id: 'p-mcu', jemaah_id: 'j-mcu', nomor_registrasi: 'MCU-1448-1112-003' }]));
+      }
+      return res.end('[]');
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/JemaahHaji/j-mcu') {
+      return res.end(JSON.stringify({ id: 'j-mcu', nama_jemaah: 'HERI WURYANTO', jenis_kelamin: 'L' }));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/JemaahHaji') {
+      return res.end(JSON.stringify([{ id: 'j-mcu', nama_jemaah: 'HERI WURYANTO', jenis_kelamin: 'L' }]));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/MasterTest') {
+      return res.end(JSON.stringify([{ id: 'mt-hb', kode: 'HEM-001', name: 'Hemoglobin', unit: 'g/dL', category: 'Hematologi' }]));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/MCUPemeriksaanItem') {
+      return res.end(JSON.stringify([{ id: 'mi-hb', pendaftaran_id: 'p-mcu', test_id: 'mt-hb', kode: 'HEM-001', nama: 'Hemoglobin', status: 'Belum' }]));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/TestResult') return res.end('[]');
+    if (req.method === 'POST' && url.pathname === '/api/entities/TestResult') {
+      mcuResults.push(body);
+      return res.end(JSON.stringify({ id: 'tr-mcu-' + mcuResults.length, ...body }));
+    }
+    if (req.method === 'PUT') return res.end(JSON.stringify({ ok: true }));
+    res.statusCode = 404;
+    res.end('{}');
+  });
+
+  const generalServer = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : undefined;
+    res.setHeader('content-type', 'application/json');
+
+    if (req.method === 'GET' && url.pathname === '/api/entities/Specimen') return res.end('[]');
+    if (req.method === 'GET' && url.pathname === '/api/entities/Order') {
+      const q = url.searchParams.has('q') ? JSON.parse(url.searchParams.get('q')!) : {};
+      const ord = { id: 'ord-1', no_lab: 'LK-261213-0002', patient_id: 'pat-1', nama_pasien: 'M AJI PRASETYO', status: 'diterima' };
+      if (!q.no_lab || q.no_lab === 'LK-261213-0002') {
+        return res.end(JSON.stringify([ord]));
+      }
+      return res.end('[]');
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/OrderItem') {
+      return res.end(
+        JSON.stringify([
+          { id: 'oi-hb', order_id: 'ord-1', no_lab: 'LK-261213-0002', test_kode: 'HB', test_nama: 'Hemoglobin', bagian: 'Hematologi', status: 'menunggu' },
+          { id: 'oi-bas', order_id: 'ord-1', no_lab: 'LK-261213-0002', test_kode: 'DIFF-BAS', test_nama: 'Basofil', bagian: 'Hematologi', status: 'menunggu' },
+          { id: 'oi-eos', order_id: 'ord-1', no_lab: 'LK-261213-0002', test_kode: 'DIFF-EOS', test_nama: 'Eosinofil', bagian: 'Hematologi', status: 'menunggu' },
+          { id: 'oi-bat', order_id: 'ord-1', no_lab: 'LK-261213-0002', test_kode: 'DIFF-BAT', test_nama: 'Netrofil Batang', bagian: 'Hematologi', status: 'menunggu' },
+          { id: 'oi-neu', order_id: 'ord-1', no_lab: 'LK-261213-0002', test_kode: 'DIFF-NEU', test_nama: 'Neutrofil Segmen', bagian: 'Hematologi', status: 'menunggu' },
+          { id: 'oi-lim', order_id: 'ord-1', no_lab: 'LK-261213-0002', test_kode: 'DIFF-LIM', test_nama: 'Limfosit', bagian: 'Hematologi', status: 'menunggu' },
+          { id: 'oi-mon', order_id: 'ord-1', no_lab: 'LK-261213-0002', test_kode: 'DIFF-MON', test_nama: 'Monosit', bagian: 'Hematologi', status: 'menunggu' },
+        ])
+      );
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/Result') return res.end('[]');
+    if (req.method === 'POST' && url.pathname === '/api/entities/Result') {
+      generalResults.push(body);
+      return res.end(JSON.stringify({ id: 'res-gen-' + generalResults.length, ...body }));
+    }
+    if (req.method === 'PUT') return res.end(JSON.stringify({ ok: true }));
+    res.statusCode = 404;
+    res.end('{}');
+  });
+
+  await Promise.all([
+    new Promise<void>((r) => mcuServer.listen(0, '127.0.0.1', () => r())),
+    new Promise<void>((r) => generalServer.listen(0, '127.0.0.1', () => r())),
+  ]);
+  const mcuPort = (mcuServer.address() as { port: number }).port;
+  const genPort = (generalServer.address() as { port: number }).port;
+  const store = new BridgeStore(':memory:');
+
+  try {
+    const cfg: LisConfig = {
+      mode: 'dual',
+      base44ApiBaseUrl: `http://127.0.0.1:${mcuPort}/api/entities`,
+      apiKey: 'mcu-key',
+      bridgeOperatorEmail: 'bridge@labkespurwakarta.com',
+      mcuHajiResultStatus: 'Draft',
+      generalLis: {
+        apiBaseUrl: `http://127.0.0.1:${genPort}/api/entities`,
+        apiKey: 'gen-key',
+        bridgeOperatorEmail: 'bridge@labkespurwakarta.com',
+      },
+      resultEndpointUrl: '',
+      orderQueryEndpointUrl: '',
+      timeoutMs: 5000,
+      retryIntervalMs: 5000,
+      maxRetries: 3,
+      forwardQcResults: false,
+    };
+
+    const forwarder = new LisForwarder(cfg, store);
+    const baseItems: NormalizedLabMessage['items'] = [
+      { rawCode: 'HGB', lisCode: 'HB', name: 'Hemoglobin', value: '14.2', unit: 'g/dL', valueType: 'numeric', unmapped: false },
+      { rawCode: 'BASO%', lisCode: 'DIFF-BAS', name: 'Basofil', value: '0.2', unit: '%', valueType: 'numeric', unmapped: false },
+      { rawCode: 'EO%', lisCode: 'DIFF-EOS', name: 'Eosinofil', value: '1.2', unit: '%', valueType: 'numeric', unmapped: false },
+      { rawCode: 'NEUT%', lisCode: 'DIFF-NEU', name: 'Neutrofil Segmen', value: '68.1', unit: '%', valueType: 'numeric', unmapped: false },
+      { rawCode: 'LYMPH%', lisCode: 'DIFF-LIM', name: 'Limfosit', value: '24.1', unit: '%', valueType: 'numeric', unmapped: false },
+      { rawCode: 'MONO%', lisCode: 'DIFF-MON', name: 'Monosit', value: '6.1', unit: '%', valueType: 'numeric', unmapped: false },
+    ];
+    const mkMsg = (sampleId: string): NormalizedLabMessage => ({
+      instrumentId: 'sysmex-xn330-1',
+      instrumentName: 'Sysmex XN-330',
+      driver: 'sysmex-xn330',
+      protocol: 'ASTM',
+      receivedAt: new Date().toISOString(),
+      sampleId,
+      isQc: false,
+      comments: [],
+      deviceMetadata: {},
+      items: baseItems,
+    });
+
+    // 1. MCU-... -> MCU Haji only
+    store.saveLabResult(mkMsg('MCU-1448-1112-003'), false);
+    // 2. LK-... -> General LIS only (including DIFF-BAT = 1 so total = 100!)
+    store.saveLabResult(mkMsg('LK-261213-0002'), false);
+    // 3. Unprefixed general patient name -> fallback from MCU Haji to General LIS!
+    store.saveLabResult(mkMsg('M AJI PRASETYO 002'), false);
+
+    await forwarder.flushOnce();
+
+    assert.equal(mcuResults.length, 1);
+    assert.equal(mcuResults[0].registration_number, 'MCU-1448-1112-003');
+    // 2 general deliveries * 7 items (HB + 6 diff including DIFF-BAT) = 14
+    assert.equal(generalResults.length, 14);
+    const diffBat = generalResults.find((r) => r.test_kode === 'DIFF-BAT');
+    assert.ok(diffBat);
+    assert.equal(diffBat.nilai_angka, 1);
+    assert.equal(store.getSummaryStats().sentOutbox, 3);
+  } finally {
+    store.close();
+    mcuServer.close();
+    generalServer.close();
   }
 });

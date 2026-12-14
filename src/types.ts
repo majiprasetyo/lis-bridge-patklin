@@ -27,11 +27,18 @@ export interface InstrumentConfig {
   options?: Record<string, unknown>;
 }
 
+export interface GeneralLisTargetConfig {
+  apiBaseUrl: string;
+  apiKey: string;
+  bridgeOperatorEmail?: string;
+}
+
 export interface LisConfig {
-  mode?: 'base44' | 'mcuhaji' | 'generic-http';
+  mode?: 'base44' | 'mcuhaji' | 'dual' | 'generic-http';
   base44ApiBaseUrl?: string;
   bridgeOperatorEmail?: string;
   mcuHajiResultStatus?: 'Draft' | 'Menunggu Verifikasi Dokter';
+  generalLis?: GeneralLisTargetConfig;
   resultEndpointUrl: string;
   orderQueryEndpointUrl: string;
   apiKey: string;

@@ -24,12 +24,20 @@ export function loadAppConfig(rootDir: string = process.cwd()): AppConfig {
   if (
     process.env.LIS_MODE === 'base44' ||
     process.env.LIS_MODE === 'mcuhaji' ||
+    process.env.LIS_MODE === 'dual' ||
     process.env.LIS_MODE === 'generic-http'
   ) {
     parsed.lis.mode = process.env.LIS_MODE;
   }
   if (process.env.BASE44_API_BASE_URL) {
     parsed.lis.base44ApiBaseUrl = process.env.BASE44_API_BASE_URL;
+  }
+  if (process.env.GENERAL_LIS_API_BASE_URL || process.env.GENERAL_LIS_API_KEY) {
+    parsed.lis.generalLis = {
+      apiBaseUrl: process.env.GENERAL_LIS_API_BASE_URL ?? parsed.lis.generalLis?.apiBaseUrl ?? '',
+      apiKey: process.env.GENERAL_LIS_API_KEY ?? parsed.lis.generalLis?.apiKey ?? '',
+      bridgeOperatorEmail: parsed.lis.generalLis?.bridgeOperatorEmail ?? parsed.lis.bridgeOperatorEmail,
+    };
   }
   if (process.env.LIS_RESULT_URL) {
     parsed.lis.resultEndpointUrl = process.env.LIS_RESULT_URL;

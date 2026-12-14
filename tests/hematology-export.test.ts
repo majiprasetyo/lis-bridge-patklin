@@ -3,11 +3,13 @@ import http from 'node:http';
 import net from 'node:net';
 import test from 'node:test';
 import ExcelJS from 'exceljs';
-import { Hl7MllpEngine, wrapMllp } from '../src/engines/hl7-mllp.ts';
+import { decodeHl7Escapes, parseMindrayBc20s30sMessage } from '../src/drivers/mindray-bc20s-30s.ts';
+import { Hl7MllpEngine, parseHl7Message, wrapMllp } from '../src/engines/hl7-mllp.ts';
 import { buildHematologyExcelBuffer } from '../src/lis/hematology-export.ts';
 import {
   classifySampleForHematology,
   computeDiffCount100,
+  extractHematologyRowFromMessage,
   parseAnalyzerValue,
   resolveSampleIdentity,
 } from '../src/lis/hematology-rules.ts';
@@ -433,4 +435,73 @@ test('Hl7MllpEngine tcp-client connects to Mindray BC-5150 server, receives ORU^
     await engine.stop();
     await new Promise<void>((r) => mockAnalyzer.close(() => r()));
   }
+});
+
+test('Mindray 3107 (BC-5150) HL7 v2.3.1 parser decodes escapes, resolves LOINC-only OBX-3, skips 15200 scattergram, and normalizes 5-part diff to 100%', () => {
+  assert.equal(decodeHl7Escapes('A\\F\\B\\S\\C\\T\\D\\R\\E\\E\\X\\.br\\Line2'), 'A|B^C&D~E\\X\nLine2');
+  assert.equal(decodeHl7Escapes('\\E\\F\\'), '\\F\\');
+
+  const rawHl7 = [
+    'MSH|^~\\&|BC-5150|Mindray|||20261214163000||ORU^R01|99|P|2.3.1||||||UNICODE',
+    'PID|1||RM-01^^^^MR||BUDI\\S\\SANTOSO||19850101000000|Male',
+    'OBR|1||BUDI SANTOSO 012|00001^Automated Count^99MRC|||20261214163000',
+    'OBX|1|IS|08003^Test Mode^99MRC||CBC+5DIFF||||||F',
+    'OBX|2|ST|01001^Remark^99MRC||Note\\F\\1\\.br\\OK||||||F',
+    'OBX|3|NM|6690-2^^LN||7.42|10*9/L|4.00-10.00|N|||F',
+    'OBX|4|NM|789-8^^LN||4.90|10*12/L|4.00-5.50|N|||F',
+    'OBX|5|NM|718-7^^LN||145|g/L|120-160|N|||F',
+    'OBX|6|NM|4544-3^^LN||43.2|%|35.0-48.0|N|||F',
+    'OBX|7|NM|777-3^^LN||265|10*9/L|150-400|N|||F',
+    'OBX|8|NM|706-2^^LN||0.4|%|0.0-1.0|N|||F',
+    'OBX|9|NM|713-8^^LN||2.2|%|1.0-6.0|N|||F',
+    'OBX|10|NM|770-8^^LN||61.1|%|40.0-70.0|N|||F',
+    'OBX|11|NM|736-9^^LN||29.1|%|20.0-45.0|N|||F',
+    'OBX|12|NM|5905-5^^LN||6.3|%|2.0-10.0|N|||F',
+    'OBX|13|IS|12045^Multiple alerts^99MRC||T||||||F',
+    'OBX|14|ED|15200^WBC DIFF Scattergram. BMP^99MRC||^Image^BMP^Base64^AAAA==||||||F',
+  ].join('\r') + '\r';
+
+  const parsed = parseHl7Message(rawHl7);
+  const outcome = parseMindrayBc20s30sMessage(
+    parsed,
+    { id: 'mindray-bc5150-1', name: 'Mindray BC-5150', driver: 'mindray-bc20s-30s', enabled: true, transport: 'tcp-client', host: '192.168.10.30', port: 5100 },
+    {
+      'mindray-bc20s-30s': {
+        WBC: { lisCode: 'LEU', name: 'Leukosit', multiplier: 1000, applyMultiplierIfUnitMatches: ['10*9', '10*3'], targetUnit: '/mm3', decimals: 0 },
+        RBC: { lisCode: 'ERI', name: 'Eritrosit', targetUnit: 'juta/mm3' },
+        HGB: { lisCode: 'HB', name: 'Hemoglobin', multiplier: 0.1, applyMultiplierIfUnitMatches: 'g/L', exactUnitMatch: true, targetUnit: 'g/dL', decimals: 1 },
+        HCT: { lisCode: 'HT', name: 'Hematokrit', targetUnit: '%' },
+        PLT: { lisCode: 'TROM', name: 'Trombosit', multiplier: 1000, applyMultiplierIfUnitMatches: ['10*9', '10*3'], targetUnit: '/mm3', decimals: 0 },
+        'BAS%': { lisCode: 'DIFF-BAS', name: 'Basofil', targetUnit: '%' },
+        'EOS%': { lisCode: 'DIFF-EOS', name: 'Eosinofil', targetUnit: '%' },
+        'NEU%': { lisCode: 'DIFF-NEU', name: 'Neutrofil Segmen', targetUnit: '%' },
+        'LYM%': { lisCode: 'DIFF-LIM', name: 'Limfosit', targetUnit: '%' },
+        'MON%': { lisCode: 'DIFF-MON', name: 'Monosit', targetUnit: '%' },
+      },
+    }
+  );
+
+  assert.equal(outcome.kind, 'result');
+  assert.ok(outcome.result);
+  assert.equal(outcome.result.patientName, 'BUDI^SANTOSO');
+  assert.equal(outcome.result.deviceMetadata.testMode, 'CBC+5DIFF');
+  assert.equal(outcome.result.deviceMetadata.histogramsSkipped, '1');
+  assert.ok(outcome.result.comments.includes('Remark: Note|1\nOK'));
+  assert.ok(outcome.result.comments.includes('Flag: Multiple alerts'));
+
+  const { row } = extractHematologyRowFromMessage(outcome.result);
+  assert.equal(row.values.hgb, 14.5); // 145 g/L -> 14.5 g/dL
+  assert.equal(row.values.wbc, 7420);
+  assert.equal(row.values.plt, 265000);
+  assert.equal(row.values.rbc, 4.9);
+  assert.equal(row.values.hct, 43.2);
+  // 0 + 2 + 61 + 29 + 6 = 98 -> Neutrofil Batang gets remainder 2 -> total 100!
+  assert.deepEqual(row.diffValues, {
+    basofil: 0,
+    eosinofil: 2,
+    neutrofilBatang: 2,
+    neutrofilSegmen: 61,
+    limfosit: 29,
+    monosit: 6,
+  });
 });

@@ -1,13 +1,35 @@
 import type { BridgeStore } from '../db/store.ts';
 import type {
   DriverType,
+  GeneralLisTargetConfig,
   LisConfig,
   LisOrderInfo,
   NormalizedLabMessage,
   NormalizedResultItem,
   TestMappingsConfig,
 } from '../types.ts';
-import { McuHajiAdapter } from './mcuhaji.ts';
+import {
+  HEMATOLOGY_DIFF_PARAMS,
+  HEMATOLOGY_DRIVERS,
+  extractHematologyRowFromMessage,
+  parseAnalyzerValue,
+} from './hematology-rules.ts';
+import {
+  McuHajiAdapter,
+  comparePersonNames,
+  normalizePersonName,
+  parseNameAndSeqSampleId,
+} from './mcuhaji.ts';
+
+const GENERAL_LIS_DIFF_KODES: Record<(typeof HEMATOLOGY_DIFF_PARAMS)[number]['key'], string> = {
+  basofil: 'DIFF-BAS',
+  eosinofil: 'DIFF-EOS',
+  neutrofilBatang: 'DIFF-BAT',
+  neutrofilSegmen: 'DIFF-NEU',
+  limfosit: 'DIFF-LIM',
+  monosit: 'DIFF-MON',
+};
+const GENERAL_LIS_DIFF_CODE_SET = new Set<string>(Object.values(GENERAL_LIS_DIFF_KODES));
 
 interface Base44Specimen {
   id: string;
@@ -112,6 +134,11 @@ export class LisForwarder {
   }
 
   getActiveEndpointLabel(): string {
+    if (this.cfg.mode === 'dual') {
+      const mcu = this.cfg.base44ApiBaseUrl ?? 'not-configured';
+      const gen = this.cfg.generalLis?.apiBaseUrl ?? 'not-configured';
+      return `Dual (MCU Haji: ${mcu} | LIS Umum: ${gen})`;
+    }
     if (this.cfg.mode === 'mcuhaji') {
       return `MCU Haji Base44 (${this.cfg.base44ApiBaseUrl ?? 'not-configured'})`;
     }
@@ -150,7 +177,8 @@ export class LisForwarder {
 
   private async fetchJson(
     url: string,
-    init: { method: 'GET' | 'POST' | 'PUT' | 'PATCH'; body?: unknown }
+    init: { method: 'GET' | 'POST' | 'PUT' | 'PATCH'; body?: unknown },
+    apiKeyOverride?: string
   ): Promise<{ status: number; json: unknown }> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.cfg.timeoutMs);
@@ -161,8 +189,9 @@ export class LisForwarder {
       if (init.body !== undefined) {
         headers['content-type'] = 'application/json';
       }
-      if (this.cfg.apiKey) {
-        headers['authorization'] = `Bearer ${this.cfg.apiKey}`;
+      const token = apiKeyOverride !== undefined ? apiKeyOverride : this.cfg.apiKey;
+      if (token) {
+        headers['authorization'] = `Bearer ${token}`;
       }
 
       const res = await fetch(url, {
@@ -183,42 +212,123 @@ export class LisForwarder {
     }
   }
 
-  private base44Url(entity: string, id?: string, query?: Record<string, unknown>): string {
-    const base = (this.cfg.base44ApiBaseUrl ?? '').replace(/\/$/, '');
+  private base44Url(
+    entity: string,
+    id?: string,
+    query?: Record<string, unknown>,
+    baseUrlOverride?: string,
+    limit = 100
+  ): string {
+    const base = (baseUrlOverride ?? this.cfg.base44ApiBaseUrl ?? '').replace(/\/$/, '');
     let url = id ? `${base}/${entity}/${encodeURIComponent(id)}` : `${base}/${entity}`;
     if (query) {
       const params = new URLSearchParams();
-      params.set('q', JSON.stringify(query));
-      params.set('limit', '100');
+      if (Object.keys(query).length > 0) {
+        params.set('q', JSON.stringify(query));
+      }
+      params.set('limit', String(limit));
       url += `?${params.toString()}`;
     }
     return url;
   }
 
+  private getGeneralLisTarget(): GeneralLisTargetConfig {
+    if (this.cfg.mode === 'dual' && this.cfg.generalLis?.apiBaseUrl) {
+      return this.cfg.generalLis;
+    }
+    return {
+      apiBaseUrl: this.cfg.base44ApiBaseUrl ?? '',
+      apiKey: this.cfg.apiKey,
+      bridgeOperatorEmail: this.cfg.bridgeOperatorEmail,
+    };
+  }
+
   private async findBase44OrderBySampleId(
-    sampleId: string
-  ): Promise<{ order: Base44Order; specimen?: Base44Specimen } | null> {
-    // 1. Try matching Specimen.barcode first
-    const specRes = await this.fetchJson(this.base44Url('Specimen', undefined, { barcode: sampleId }), {
-      method: 'GET',
-    });
+    sampleId: string,
+    target: GeneralLisTargetConfig = this.getGeneralLisTarget(),
+    allowNameFallback = false
+  ): Promise<{ order: Base44Order; specimen?: Base44Specimen; fuzzyMatchNote?: string } | null> {
+    const cleanId = sampleId.trim();
+    const baseUrl = target.apiBaseUrl;
+    const key = target.apiKey;
+
+    // 1. Try matching Specimen.barcode first (e.g. LK-261213-0002-DAR)
+    const specRes = await this.fetchJson(
+      this.base44Url('Specimen', undefined, { barcode: cleanId }, baseUrl),
+      { method: 'GET' },
+      key
+    );
     const specimens = extractList<Base44Specimen>(specRes.json);
     if (specimens.length > 0) {
       const spec = specimens[0];
-      const ordRes = await this.fetchJson(this.base44Url('Order', spec.order_id), { method: 'GET' });
+      const ordRes = await this.fetchJson(
+        this.base44Url('Order', spec.order_id, undefined, baseUrl),
+        { method: 'GET' },
+        key
+      );
       const order = ordRes.json as Base44Order | null;
       if (order && order.id) {
         return { order, specimen: spec };
       }
     }
 
-    // 2. Fallback: match Order.no_lab directly
-    const ordListRes = await this.fetchJson(this.base44Url('Order', undefined, { no_lab: sampleId }), {
-      method: 'GET',
-    });
+    // 2. Fallback: match Order.no_lab directly (e.g. LK-261213-0002)
+    const ordListRes = await this.fetchJson(
+      this.base44Url('Order', undefined, { no_lab: cleanId }, baseUrl),
+      { method: 'GET' },
+      key
+    );
     const orders = extractList<Base44Order>(ordListRes.json);
     if (orders.length > 0) {
       return { order: orders[0] };
+    }
+
+    // 3. Safe name fallback for general LIS orders (when operator types patient name without barcode scanner)
+    if (allowNameFallback && !/^(LK|MCU|PM)-/i.test(cleanId)) {
+      const { namePart, seqDigits } = parseNameAndSeqSampleId(cleanId);
+      if (namePart.length >= 4) {
+        const recentRes = await this.fetchJson(
+          this.base44Url('Order', undefined, {}, baseUrl, 200),
+          { method: 'GET' },
+          key
+        );
+        const activeOrders = extractList<Base44Order>(recentRes.json).filter(
+          (o) => o.status !== 'batal' && o.status !== 'diserahkan'
+        );
+
+        const matchSeq = (o: Base44Order) => {
+          if (!seqDigits) return true;
+          const tail = (o.no_lab ?? '').trim();
+          return tail.endsWith(seqDigits) || tail.endsWith(`-${seqDigits}`) || tail.endsWith(`-0${seqDigits}`);
+        };
+
+        // Exact or word-boundary prefix name match on active orders
+        const exact = activeOrders.filter((o) => {
+          if (!matchSeq(o)) return false;
+          const on = normalizePersonName(o.nama_pasien || '');
+          return on === namePart || on.startsWith(`${namePart} `) || (on.length >= 4 && namePart.startsWith(`${on} `));
+        });
+        if (exact.length === 1) {
+          return { order: exact[0] };
+        }
+
+        // Safe fuzzy match ONLY when sequence digits are present and 1 clear winner exists
+        if (exact.length === 0 && seqDigits) {
+          const maxDist = namePart.length >= 14 ? 3 : 2;
+          const scored = activeOrders
+            .filter(matchSeq)
+            .map((o) => ({ order: o, ...comparePersonNames(namePart, o.nama_pasien || '') }))
+            .filter((x) => x.similarity >= 0.8 && x.distance <= maxDist)
+            .sort((a, b) => b.similarity - a.similarity || a.distance - b.distance);
+
+          if (scored.length === 1 || (scored.length > 1 && scored[0].similarity - scored[1].similarity >= 0.12)) {
+            return {
+              order: scored[0].order,
+              fuzzyMatchNote: `Cocok fuzzy (alat: "${cleanId}" -> LIS Umum: "${scored[0].order.nama_pasien}" / ${scored[0].order.no_lab}), cek manual`,
+            };
+          }
+        }
+      }
     }
 
     return null;
@@ -236,29 +346,48 @@ export class LisForwarder {
     return orderItems.find((oi) => candidates.has(oi.test_kode.trim().toUpperCase()));
   }
 
-  private async deliverToBase44(msg: NormalizedLabMessage): Promise<void> {
-    if (!this.cfg.base44ApiBaseUrl) {
-      throw new Error('base44ApiBaseUrl belum dikonfigurasi di config/instruments.json');
+  private async deliverToBase44(
+    msg: NormalizedLabMessage,
+    target: GeneralLisTargetConfig = this.getGeneralLisTarget(),
+    allowNameFallback = false
+  ): Promise<void> {
+    const baseUrl = target.apiBaseUrl;
+    const apiKey = target.apiKey;
+    const operatorEmail = target.bridgeOperatorEmail ?? this.cfg.bridgeOperatorEmail ?? 'bridge@labkes-pwk.local';
+
+    if (!baseUrl) {
+      throw new Error('base44ApiBaseUrl / generalLis.apiBaseUrl belum dikonfigurasi di config/instruments.json');
     }
 
-    const found = await this.findBase44OrderBySampleId(msg.sampleId);
+    const found = await this.findBase44OrderBySampleId(msg.sampleId, target, allowNameFallback);
     if (!found) {
-      throw new Error(`Order/Specimen dengan barcode/no_lab '${msg.sampleId}' tidak ditemukan di Base44 LIS`);
+      throw new Error(`Order/Specimen dengan barcode/no_lab '${msg.sampleId}' tidak ditemukan di LIS Umum`);
     }
-    const { order } = found;
+    const { order, fuzzyMatchNote } = found;
 
-    const oiRes = await this.fetchJson(this.base44Url('OrderItem', undefined, { order_id: order.id }), {
-      method: 'GET',
-    });
+    const oiRes = await this.fetchJson(
+      this.base44Url('OrderItem', undefined, { order_id: order.id }, baseUrl),
+      { method: 'GET' },
+      apiKey
+    );
     const orderItems = extractList<Base44OrderItem>(oiRes.json);
 
-    const existingRes = await this.fetchJson(this.base44Url('Result', undefined, { order_id: order.id }), {
-      method: 'GET',
-    });
+    const existingRes = await this.fetchJson(
+      this.base44Url('Result', undefined, { order_id: order.id }, baseUrl),
+      { method: 'GET' },
+      apiKey
+    );
     const existingResults = extractList<Base44Result>(existingRes.json);
     const existingByOrderItemId = new Map(existingResults.map((r) => [r.order_item_id, r]));
 
+    const isHematology = HEMATOLOGY_DRIVERS.has(msg.driver);
+    const hemSummary = isHematology ? extractHematologyRowFromMessage(msg).row : null;
+    const hasNormalized5PartDiff = Boolean(
+      hemSummary && hemSummary.diffValues.neutrofilSegmen !== null && hemSummary.diffValues.basofil !== null
+    );
+
     let writtenCount = 0;
+    let skippedLockedCount = 0;
     const nowIso = new Date().toISOString();
 
     for (const item of msg.items) {
@@ -267,16 +396,28 @@ export class LisForwarder {
       const matchedOi = this.findMatchingOrderItem(item, orderItems);
       if (!matchedOi) continue;
 
-      const existing = existingByOrderItemId.get(matchedOi.id);
-      // Clinical safety: NEVER overwrite verified or validated lab results
-      if (existing && (existing.status === 'diverifikasi' || existing.status === 'divalidasi')) {
+      // For 5-part hematology with complete diff count, write normalized 100%-total diff count below instead of raw decimals
+      if (hasNormalized5PartDiff && GENERAL_LIS_DIFF_CODE_SET.has(matchedOi.test_kode.trim().toUpperCase())) {
         continue;
       }
 
-      const b44Flag = mapToBase44Flag(item.abnormalFlag);
+      // Skip invalid analyzer markers ("*****" or "+++++") and strip leading flag prefixes ("RH 16.6")
+      const parsedVal = parseAnalyzerValue(item.value);
+      if (parsedVal.invalidMarker) continue;
+      const cleanedValue = parsedVal.displayText ?? item.value;
+
+      const existing = existingByOrderItemId.get(matchedOi.id);
+      // Clinical safety: NEVER overwrite verified or validated lab results
+      if (existing && (existing.status === 'diverifikasi' || existing.status === 'divalidasi')) {
+        skippedLockedCount += 1;
+        continue;
+      }
+
+      const b44Flag = mapToBase44Flag(item.abnormalFlag ?? parsedVal.extractedFlag);
       const isKritis = b44Flag === 'kritis' || b44Flag === 'LL' || b44Flag === 'HH';
-      const numericVal = parseNumericValue(item.value);
+      const numericVal = parseNumericValue(cleanedValue);
       const noteParts: string[] = [];
+      if (fuzzyMatchNote) noteParts.push(fuzzyMatchNote);
       if (msg.comments.length > 0) noteParts.push(msg.comments.join('; '));
       if (item.abnormalFlag && item.abnormalFlag !== b44Flag) {
         noteParts.push(`RawFlag:${item.abnormalFlag}`);
@@ -290,14 +431,14 @@ export class LisForwarder {
         test_kode: matchedOi.test_kode,
         test_nama: matchedOi.test_nama,
         bagian: matchedOi.bagian,
-        nilai_teks: item.value,
+        nilai_teks: cleanedValue,
         satuan: item.unit ?? '',
         flag: b44Flag,
         is_kritis: isKritis,
         alat: msg.instrumentName,
         lot_reagen: msg.deviceMetadata.lotNo ?? undefined,
         catatan: noteParts.length > 0 ? noteParts.join(' | ') : undefined,
-        pemeriksa_email: this.cfg.bridgeOperatorEmail ?? 'bridge@labkes-pwk.local',
+        pemeriksa_email: operatorEmail,
         waktu_hasil: nowIso,
         status: 'diperiksa',
         versi: existing?.versi ?? 1,
@@ -307,44 +448,159 @@ export class LisForwarder {
       }
 
       if (existing) {
-        await this.fetchJson(this.base44Url('Result', existing.id), {
-          method: 'PUT',
-          body: resultPayload,
-        });
+        await this.fetchJson(
+          this.base44Url('Result', existing.id, undefined, baseUrl),
+          { method: 'PUT', body: resultPayload },
+          apiKey
+        );
       } else {
-        await this.fetchJson(this.base44Url('Result'), {
-          method: 'POST',
-          body: resultPayload,
-        });
+        await this.fetchJson(
+          this.base44Url('Result', undefined, undefined, baseUrl),
+          { method: 'POST', body: resultPayload },
+          apiKey
+        );
       }
 
       if (!matchedOi.status || matchedOi.status === 'menunggu') {
-        await this.fetchJson(this.base44Url('OrderItem', matchedOi.id), {
-          method: 'PUT',
-          body: { status: 'diperiksa' },
-        });
+        await this.fetchJson(
+          this.base44Url('OrderItem', matchedOi.id, undefined, baseUrl),
+          { method: 'PUT', body: { status: 'diperiksa' } },
+          apiKey
+        );
       }
 
       writtenCount += 1;
     }
 
-    if (writtenCount === 0) {
+    // Write 100%-normalized 6-part diff count (including DIFF-BAT Netrofil Batang) for 5-part hematology analyzers
+    if (hasNormalized5PartDiff && hemSummary) {
+      for (const dp of HEMATOLOGY_DIFF_PARAMS) {
+        const diffVal = hemSummary.diffValues[dp.key];
+        if (diffVal === null || diffVal === undefined) continue;
+        const targetKode = GENERAL_LIS_DIFF_KODES[dp.key];
+        const matchedOi = orderItems.find((oi) => oi.test_kode.trim().toUpperCase() === targetKode);
+        if (!matchedOi) continue;
+
+        const existing = existingByOrderItemId.get(matchedOi.id);
+        if (existing && (existing.status === 'diverifikasi' || existing.status === 'divalidasi')) {
+          skippedLockedCount += 1;
+          continue;
+        }
+
+        const flag: Base44Flag = diffVal < dp.normalMin ? 'L' : diffVal > dp.normalMax ? 'H' : 'N';
+        const noteParts: string[] = ['Diff 100%'];
+        if (fuzzyMatchNote) noteParts.push(fuzzyMatchNote);
+
+        const resultPayload: Record<string, unknown> = {
+          order_item_id: matchedOi.id,
+          order_id: order.id,
+          patient_id: order.patient_id,
+          no_lab: order.no_lab,
+          test_kode: matchedOi.test_kode,
+          test_nama: matchedOi.test_nama,
+          bagian: matchedOi.bagian,
+          nilai_angka: diffVal,
+          nilai_teks: String(diffVal),
+          satuan: '%',
+          flag,
+          is_kritis: false,
+          alat: msg.instrumentName,
+          catatan: noteParts.join(' | '),
+          pemeriksa_email: operatorEmail,
+          waktu_hasil: nowIso,
+          status: 'diperiksa',
+          versi: existing?.versi ?? 1,
+        };
+
+        if (existing) {
+          await this.fetchJson(
+            this.base44Url('Result', existing.id, undefined, baseUrl),
+            { method: 'PUT', body: resultPayload },
+            apiKey
+          );
+        } else {
+          await this.fetchJson(
+            this.base44Url('Result', undefined, undefined, baseUrl),
+            { method: 'POST', body: resultPayload },
+            apiKey
+          );
+        }
+
+        if (!matchedOi.status || matchedOi.status === 'menunggu') {
+          await this.fetchJson(
+            this.base44Url('OrderItem', matchedOi.id, undefined, baseUrl),
+            { method: 'PUT', body: { status: 'diperiksa' } },
+            apiKey
+          );
+        }
+
+        writtenCount += 1;
+      }
+    }
+
+    if (writtenCount === 0 && skippedLockedCount === 0) {
       throw new Error(
-        `Order '${order.no_lab}' ditemukan, tetapi tidak ada kode tes yang cocok dengan OrderItem di Base44 (cek config/test-mappings.json)`
+        `Order '${order.no_lab}' ditemukan, tetapi tidak ada kode tes yang cocok dengan OrderItem di LIS Umum (cek config/test-mappings.json)`
       );
     }
 
-    if (order.status === 'diterima' || order.status === 'sampling' || order.status === 'terdaftar') {
-      await this.fetchJson(this.base44Url('Order', order.id), {
-        method: 'PUT',
-        body: { status: 'diperiksa' },
-      });
+    if (writtenCount > 0 && (order.status === 'diterima' || order.status === 'sampling' || order.status === 'terdaftar')) {
+      await this.fetchJson(
+        this.base44Url('Order', order.id, undefined, baseUrl),
+        { method: 'PUT', body: { status: 'diperiksa' } },
+        apiKey
+      );
+    }
+  }
+
+  private async deliverDual(msg: NormalizedLabMessage): Promise<void> {
+    const cleanId = msg.sampleId.trim();
+    const generalTarget = this.getGeneralLisTarget();
+
+    // 1. Explicit General LIS prefix (e.g. LK-261213-0002 or LK-261213-0002-DAR) -> General LIS only
+    if (/^LK-/i.test(cleanId)) {
+      await this.deliverToBase44(msg, generalTarget, false);
+      return;
+    }
+
+    // 2. Explicit MCU Haji prefix (e.g. MCU-1448-1112-003 or PM-1448-...) -> MCU Haji Base44 only
+    if (/^(MCU|PM)-/i.test(cleanId)) {
+      await this.mcuHaji.deliverMessage(this.cfg, msg, (url, init) => this.fetchJson(url, init, this.cfg.apiKey));
+      return;
+    }
+
+    // 3. Unprefixed manual Sample ID (e.g. "HERI WURYANTO 003" or "SYAKIRA H" or "M AJI PRASETYO 002"):
+    //    Try MCU Haji Base44 first; if not found there, automatically fallback to General LIS (lis.labkespurwakarta.com).
+    try {
+      await this.mcuHaji.deliverMessage(this.cfg, msg, (url, init) => this.fetchJson(url, init, this.cfg.apiKey));
+      return;
+    } catch (mcuErr) {
+      const mcuMsg = mcuErr instanceof Error ? mcuErr.message : String(mcuErr);
+      const isNotFound = /tidak ditemukan/i.test(mcuMsg);
+      if (!isNotFound || !generalTarget.apiBaseUrl) {
+        throw mcuErr;
+      }
+      try {
+        await this.deliverToBase44(msg, generalTarget, true);
+        return;
+      } catch (genErr) {
+        const genMsg = genErr instanceof Error ? genErr.message : String(genErr);
+        if (/tidak ditemukan/i.test(genMsg)) {
+          throw new Error(
+            `Sample '${cleanId}' tidak ditemukan di MCU Haji maupun LIS Umum (${generalTarget.apiBaseUrl}). Gunakan tombol Koreksi ID dengan awalan MCU-... atau LK-...`
+          );
+        }
+        throw genErr;
+      }
     }
   }
 
   private async deliverOne(outboxId: number, currentAttempts: number, payloadJson: string): Promise<void> {
     try {
-      if (this.cfg.mode === 'mcuhaji') {
+      if (this.cfg.mode === 'dual') {
+        const msg = JSON.parse(payloadJson) as NormalizedLabMessage;
+        await this.deliverDual(msg);
+      } else if (this.cfg.mode === 'mcuhaji') {
         const msg = JSON.parse(payloadJson) as NormalizedLabMessage;
         await this.mcuHaji.deliverMessage(this.cfg, msg, (url, init) => this.fetchJson(url, init));
       } else if (this.cfg.mode === 'base44') {
@@ -392,15 +648,19 @@ export class LisForwarder {
     const local = this.store.getPendingOrder(sampleId);
     if (local) return local;
 
-    if (this.cfg.mode === 'base44') {
+    if (this.cfg.mode === 'base44' || this.cfg.mode === 'dual') {
       try {
-        const found = await this.findBase44OrderBySampleId(sampleId);
+        const target = this.getGeneralLisTarget();
+        if (!target.apiBaseUrl) return null;
+        const found = await this.findBase44OrderBySampleId(sampleId, target, false);
         if (!found) return null;
         const { order, specimen } = found;
 
-        const oiRes = await this.fetchJson(this.base44Url('OrderItem', undefined, { order_id: order.id }), {
-          method: 'GET',
-        });
+        const oiRes = await this.fetchJson(
+          this.base44Url('OrderItem', undefined, { order_id: order.id }, target.apiBaseUrl),
+          { method: 'GET' },
+          target.apiKey
+        );
         const orderItems = extractList<Base44OrderItem>(oiRes.json);
         const pendingItems = orderItems.filter((oi) => !oi.status || oi.status === 'menunggu');
 

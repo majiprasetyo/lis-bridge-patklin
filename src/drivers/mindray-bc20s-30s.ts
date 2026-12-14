@@ -24,6 +24,54 @@ const NON_PARAM_METADATA_CODES: Record<string, string> = {
   '01006': 'recheckFlag',
 };
 
+const LOINC_TO_PARAM_CODE: Record<string, string> = {
+  '6690-2': 'WBC',
+  '704-7': 'BAS#',
+  '706-2': 'BAS%',
+  '751-8': 'NEU#',
+  '770-8': 'NEU%',
+  '711-2': 'EOS#',
+  '713-8': 'EOS%',
+  '731-0': 'LYM#',
+  '736-9': 'LYM%',
+  '742-7': 'MON#',
+  '5905-5': 'MON%',
+  '789-8': 'RBC',
+  '718-7': 'HGB',
+  '787-2': 'MCV',
+  '785-6': 'MCH',
+  '786-4': 'MCHC',
+  '788-0': 'RDW-CV',
+  '21000-5': 'RDW-SD',
+  '4544-3': 'HCT',
+  '777-3': 'PLT',
+  '32623-1': 'MPV',
+  '32207-3': 'PDW',
+  '10002': 'PCT',
+  '10013': 'PLCC',
+  '10014': 'PLCR',
+  '10027': 'MID#',
+  '10029': 'MID%',
+  '10028': 'GRAN#',
+  '10030': 'GRAN%',
+};
+
+/** Decodes HL7 v2.3.1 escape sequences per Mindray 3107 Protocol Section 3 (single-pass) */
+export function decodeHl7Escapes(text: string): string {
+  if (!text || !text.includes('\\')) return text;
+  return text.replace(/\\(F|S|T|R|E|\.br)\\/gi, (_, token: string) => {
+    switch (token.toUpperCase()) {
+      case 'F': return '|';
+      case 'S': return '^';
+      case 'T': return '&';
+      case 'R': return '~';
+      case 'E': return '\\';
+      case '.BR': return '\n';
+      default: return `\\${token}\\`;
+    }
+  });
+}
+
 const MORPHOLOGY_FLAG_CODES = new Set<string>([
   '12002',
   '12003',
@@ -42,6 +90,13 @@ const MORPHOLOGY_FLAG_CODES = new Set<string>([
   '12016',
   '12017',
   '12018',
+  '12045',
+  '12046',
+  '12048',
+  '12049',
+  '12050',
+  '12051',
+  '12052',
   '34165-1',
   '15192-8',
   '15198-5',
@@ -130,7 +185,7 @@ export function parseMindrayBc20s30sMessage(
 
       const nameParts = (seg.fields[5] ?? '')
         .split('^')
-        .map((p) => p.trim())
+        .map((p) => decodeHl7Escapes(p).trim())
         .filter((p) => p.length > 0);
       if (nameParts.length > 0) {
         patientName = nameParts.join(' ');
@@ -186,19 +241,20 @@ export function parseMindrayBc20s30sMessage(
         continue;
       }
       if (codeId === '01001') {
-        if (value) comments.push(`Remark: ${value}`);
+        if (value) comments.push(`Remark: ${decodeHl7Escapes(value)}`);
         continue;
       }
 
       // Morphology / abnormal differential flags (OBX-2 = IS, T/F)
       if (obxType === 'IS' && (MORPHOLOGY_FLAG_CODES.has(codeId) || value === 'T' || value === 'F')) {
         if (value.toUpperCase() === 'T') {
-          comments.push(`Flag: ${rawCodeName || codeId}`);
+          comments.push(`Flag: ${decodeHl7Escapes(rawCodeName) || codeId}`);
         }
         continue;
       }
 
-      const primaryCode = compactCodeName || codeId;
+      // Per Mindray 3107 Section 4.3.6 (Table 4-7): OBX-3 ID (LOINC/99MRC) is the authoritative identifier
+      const primaryCode = LOINC_TO_PARAM_CODE[codeId] || compactCodeName || codeId;
       if (!primaryCode) continue;
 
       // Resolve mapping: try parameter name first (e.g. WBC, HGB, LYM%, MID%, GRAN%), then LOINC/99MRC ID
@@ -235,7 +291,7 @@ export function parseMindrayBc20s30sMessage(
         unmapped: mapped.unmapped,
       });
     } else if (seg.name === 'NTE') {
-      const note = (seg.fields[3] ?? '').trim();
+      const note = decodeHl7Escapes((seg.fields[3] ?? '').trim());
       if (note) comments.push(note);
     }
   }
