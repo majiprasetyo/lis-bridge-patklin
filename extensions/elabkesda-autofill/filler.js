@@ -136,8 +136,8 @@
           const pt = pTokens[idx];
           if (!pt) return false;
           if (st === pt) return true;
-          // Trailing initial like "DEDEH S" vs "DEDEH SETIAWATI"
-          if (idx === sTokens.length - 1 && st.length === 1 && pt.startsWith(st)) return true;
+          // Single-letter initial in any position (e.g. "DENI M RAMDANI" vs "DENI MUHAMAD RAMDANI", "DEDEH S" vs "DEDEH SETIAWATI")
+          if (st.length === 1 && pt.startsWith(st)) return true;
           return false;
         });
         if (allMatch) {

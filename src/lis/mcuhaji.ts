@@ -294,19 +294,36 @@ export function comparePersonNames(
     }
   }
 
-  // Handle abbreviated trailing initial (e.g., "DEDEH S" -> "DEDEH SETIAWATI", "DEDE N" -> "DEDE NURMAULUDIN S PD")
+  // Handle abbreviated single-letter initials in ANY position:
+  // e.g., "DEDEH S" -> "DEDEH SETIAWATI", "DENI M RAMDANI" -> "DENI MUHAMAD RAMDANI", "M RAMDANI" -> "MUHAMAD RAMDANI"
   if (aWords.length >= 2 && bWords.length >= aWords.length) {
-    const lastInputWord = aWords[aWords.length - 1];
-    const targetWord = bWords[aWords.length - 1];
-    if (lastInputWord.length === 1 && targetWord.startsWith(lastInputWord)) {
-      const aLead = aWords.slice(0, -1).join(' ');
-      const bLead = bWords.slice(0, aWords.length - 1).join(' ');
-      if (aLead.length >= 3 && bLead.length >= 3) {
-        const leadDist = levenshteinDistance(aLead, bLead);
-        const leadSim = 1 - leadDist / Math.max(aLead.length, bLead.length);
-        if (leadSim > bestSim) {
-          bestSim = leadSim;
-          bestDist = leadDist;
+    let hasInitial = false;
+    let allInitialsMatch = true;
+    const aNonInitial: string[] = [];
+    const bNonInitial: string[] = [];
+    for (let i = 0; i < aWords.length; i++) {
+      const aw = aWords[i];
+      const bw = bWords[i];
+      if (aw.length === 1) {
+        hasInitial = true;
+        if (!bw.startsWith(aw)) {
+          allInitialsMatch = false;
+          break;
+        }
+      } else {
+        aNonInitial.push(aw);
+        bNonInitial.push(bw);
+      }
+    }
+    if (hasInitial && allInitialsMatch && aNonInitial.length >= 1) {
+      const aFull = aNonInitial.join(' ');
+      const bFull = bNonInitial.join(' ');
+      if (aFull.length >= 3 && bFull.length >= 3) {
+        const initDist = levenshteinDistance(aFull, bFull);
+        const initSim = 1 - initDist / Math.max(aFull.length, bFull.length);
+        if (initSim > bestSim) {
+          bestSim = initSim;
+          bestDist = initDist;
         }
       }
     }

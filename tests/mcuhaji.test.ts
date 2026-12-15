@@ -53,6 +53,11 @@ test('MCU Haji formatters and parsers match production MCU Haji conventions', ()
     namePart: 'NATI',
     seqDigits: '017',
   });
+  assert.deepEqual(comparePersonNames('DENI M RAMDANI', 'DENI MUHAMAD RAMDANI'), {
+    similarity: 1,
+    distance: 0,
+  });
+  assert.ok(comparePersonNames('DENI X RAMDANI', 'DENI MUHAMAD RAMDANI').distance > 2);
 
   // Abbreviated trailing initial & typo matching
   assert.equal(comparePersonNames('DEDEH S', 'DEDEH SETIAWATI').similarity, 1);
