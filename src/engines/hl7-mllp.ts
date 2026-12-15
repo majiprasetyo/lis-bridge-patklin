@@ -214,6 +214,7 @@ export class Hl7MllpEngine {
   }
 
   private handleConnection(socket: net.Socket): void {
+    socket.setKeepAlive(true, 10000);
     this.activeSockets.add(socket);
     this.opts.onStateChange?.('connected');
 
