@@ -290,7 +290,7 @@ export function resolveSampleIdentity(
   const sid = (rawSampleId ?? '').replace(/\s+/g, ' ').trim();
   const pname = (rawPatientName ?? '').replace(/\s+/g, ' ').trim();
 
-  if (pname) {
+  if (pname && sid.toLowerCase() !== pname.toLowerCase()) {
     return { noSampel: sid, nama: pname };
   }
   if (!sid || sid === 'UNKNOWN') {

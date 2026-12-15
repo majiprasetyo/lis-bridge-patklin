@@ -505,3 +505,33 @@ test('Mindray 3107 (BC-5150) HL7 v2.3.1 parser decodes escapes, resolves LOINC-o
     monosit: 6,
   });
 });
+
+test('Mindray BC-5150 prefers PID-5 Name (e.g. KARYA 001) over daily counter Sample ID (1, 2, 3)', () => {
+  const rawHl7 = [
+    'MSH|^~\\&|||||20261215095512||ORU^R01|1|P|2.3.1||||||UNICODE',
+    'PID|1||KARYA 001^^^^MR||^KARYA 001',
+    'PV1|1',
+    'OBR|1||1|00001^Automated Count^99MRC|||20261215082400|||||||||||||||||HM',
+    'OBX|1|NM|6690-2^WBC^LN||8.97|10*3/uL|4.00-10.00|N|||F',
+    'OBX|2|NM|718-7^HGB^LN||14.7|g/dL|12.0-16.0|N|||F',
+  ].join('\r') + '\r';
+
+  const outcome = parseMindrayBc20s30sMessage(
+    parseHl7Message(rawHl7),
+    { id: 'mindray-bc5150-1', name: 'Mindray BC-5150', driver: 'mindray-bc20s-30s', enabled: true, transport: 'tcp-client', host: '192.168.10.30', port: 5100 },
+    {
+      'mindray-bc20s-30s': {
+        WBC: { lisCode: 'LEU', name: 'Leukosit', multiplier: 1000, applyMultiplierIfUnitMatches: ['10*9', '10*3'], targetUnit: '/mm3', decimals: 0 },
+        HGB: { lisCode: 'HB', name: 'Hemoglobin', targetUnit: 'g/dL' },
+      },
+    }
+  );
+
+  assert.equal(outcome.kind, 'result');
+  assert.equal(outcome.result?.sampleId, 'KARYA 001');
+  assert.equal(outcome.result?.deviceMetadata.dailySampleNo, '1');
+  assert.deepEqual(resolveSampleIdentity(outcome.result?.sampleId, outcome.result?.patientName), {
+    noSampel: '001',
+    nama: 'KARYA',
+  });
+});

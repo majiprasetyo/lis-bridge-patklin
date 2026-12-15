@@ -300,8 +300,19 @@ export function parseMindrayBc20s30sMessage(
     deviceMetadata.histogramsSkipped = String(skippedHistograms);
   }
 
-  if (sampleId === 'UNKNOWN' && patientId) {
-    sampleId = patientId;
+  // On Mindray BC-5150 / BC-20s/30s without a barcode scanner, OBR-3 is often just the daily counter ("1", "2", "3"),
+  // while the analyst types Patient Name / MCU / LK ID into Name (PID-5) or Patient ID (PID-3).
+  if (sampleId === 'UNKNOWN' && (patientName || patientId)) {
+    sampleId = patientName || patientId!;
+  } else if (/^\d{1,4}$/.test(sampleId) && !isQc) {
+    const preferred =
+      (patientId && /^(MCU|PM|LK)-/i.test(patientId) ? patientId : undefined) ||
+      patientName ||
+      patientId;
+    if (preferred && !/^\d{1,4}$/.test(preferred)) {
+      deviceMetadata.dailySampleNo = sampleId;
+      sampleId = preferred;
+    }
   }
 
   if (items.length === 0) {
