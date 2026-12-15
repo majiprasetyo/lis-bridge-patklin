@@ -14,7 +14,10 @@ import {
   parseMindrayBsChemHl7Message,
 } from './drivers/mindray-bs-chem.ts';
 import { parseMindrayUa600Block } from './drivers/mindray-ua600.ts';
-import { parseSdBiosensorF200Message } from './drivers/sdbiosensor-f200.ts';
+import {
+  buildSdBiosensorF200Ack,
+  parseSdBiosensorF200Message,
+} from './drivers/sdbiosensor-f200.ts';
 import { parseSysmexXn330Message } from './drivers/sysmex-xn330.ts';
 import { AsciiStreamEngine } from './engines/ascii-stream.ts';
 import { AstmEngine } from './engines/astm.ts';
@@ -204,6 +207,10 @@ export class LisBridgeApp {
       receivingApp: String(inst.options?.receivingApp ?? 'LIS-BRIDGE'),
       receivingFacility: String(inst.options?.receivingFacility ?? 'PATKLIN'),
       ignoreHeartbeatByte: inst.options?.ignoreHeartbeatByte !== false,
+      gracefulCloseAfterAck:
+        inst.driver === 'sdbiosensor-f200'
+          ? inst.options?.gracefulCloseAfterAck !== false
+          : Boolean(inst.options?.gracefulCloseAfterAck),
       onRaw: (direction, data) => {
         this.store.logRaw(inst.id, direction, 'HL7-MLLP', data);
         this.updateStatus(inst.id, { lastActivityAt: new Date().toISOString() });
@@ -271,6 +278,12 @@ export class LisBridgeApp {
           parsed.rawLogId = rawLogId;
           await this.forwarder.enqueueAndTrySend(parsed);
         }
+        return buildSdBiosensorF200Ack(
+          hl7,
+          'CA',
+          String(inst.options?.receivingApp ?? 'LIS-BRIDGE'),
+          String(inst.options?.receivingFacility ?? 'PATKLIN')
+        );
       },
     });
 

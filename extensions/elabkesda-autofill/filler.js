@@ -38,6 +38,11 @@
     { codes: ['AMY'], patterns: [/^amilase$/i, /^amylase$/i] },
     { codes: ['CA'], patterns: [/^kalsium$/i, /^calcium$/i] },
     { codes: ['CRP'], patterns: [/^crp$/i] },
+    { codes: ['MALB'], patterns: [/^mikroalbumin/i, /^microalbumin/i, /^u-?albumin$/i] },
+    { codes: ['TSH'], patterns: [/^tsh/i] },
+    { codes: ['DDIM'], patterns: [/^d[\s-]?dimer$/i] },
+    { codes: ['TROPT'], patterns: [/^troponin/i] },
+    { codes: ['PCT'], patterns: [/^procalcitonin$/i, /^pct$/i] },
   ];
 
   function normalizeText(s) {

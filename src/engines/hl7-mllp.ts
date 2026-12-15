@@ -118,6 +118,12 @@ export interface Hl7MllpEngineOptions {
   receivingApp?: string;
   receivingFacility?: string;
   ignoreHeartbeatByte?: boolean;
+  /**
+   * Required by SD Biosensor F200 / F2400 (IHE PCD-01):
+   * Analyzer calls shutdown(SD_SEND) immediately after transmitting the MLLP frame,
+   * then waits on recv() until the server sends ACK and closes (FIN) its write side.
+   */
+  gracefulCloseAfterAck?: boolean;
   onRaw?: (direction: 'IN' | 'OUT', data: Buffer) => void;
   /**
    * Optional return value:
@@ -156,7 +162,10 @@ export class Hl7MllpEngine {
       return;
     }
     await new Promise<void>((resolve, reject) => {
-      const server = net.createServer((socket) => this.handleConnection(socket));
+      const server = net.createServer(
+        { allowHalfOpen: Boolean(this.opts.gracefulCloseAfterAck) },
+        (socket) => this.handleConnection(socket)
+      );
       server.on('error', (err) => {
         this.opts.onStateChange?.('error', err.message);
         reject(err);
@@ -209,6 +218,19 @@ export class Hl7MllpEngine {
     this.opts.onStateChange?.('connected');
 
     let rxBuffer: Buffer = Buffer.alloc(0);
+    let clientHalfClosed = false;
+    let pendingTasks = 0;
+
+    const maybeGracefulEnd = () => {
+      if (this.opts.gracefulCloseAfterAck && clientHalfClosed && pendingTasks === 0 && !socket.writableEnded) {
+        socket.end();
+      }
+    };
+
+    socket.on('end', () => {
+      clientHalfClosed = true;
+      maybeGracefulEnd();
+    });
 
     socket.on('data', (chunk: Buffer) => {
       // Silently ignore standalone 0x02 heartbeat bytes (Mindray BC-20s/30s sends 0x02 every 3s)
@@ -239,7 +261,11 @@ export class Hl7MllpEngine {
         const rawMsg = rxBuffer.subarray(startIdx + 1, endIdx).toString('utf8');
         rxBuffer = rxBuffer.subarray(endIdx + 2);
 
-        void this.processMessage(socket, rawMsg);
+        pendingTasks += 1;
+        void this.processMessage(socket, rawMsg).finally(() => {
+          pendingTasks -= 1;
+          maybeGracefulEnd();
+        });
       }
     });
 

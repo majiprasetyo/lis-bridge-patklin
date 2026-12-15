@@ -246,7 +246,7 @@ describe('LIS Bridge Patklin End-to-End (5 Analyzers)', () => {
     assert.equal(msg.items[0].completedAt, '202612010924');
   });
 
-  it('3. SD Biosensor STANDARD F200: receives HL7 v2.6 MLLP ORU^R01, returns ACK AA, extracts NTE metadata', async () => {
+  it('3. SD Biosensor STANDARD F200: receives HL7 v2.6 MLLP ORU^R01, returns ACK CA (PCD-01), extracts NTE metadata', async () => {
     const oru = [
       'MSH|^~\\&|STANDARD_F200|PATKLIN|LIS-BRIDGE|PATKLIN|20261201094000||ORU^R01^ORU_R01|F200CTRL99|P|2.6',
       'PID|1||RM-2044||WIJAYA^ANDI||19780920|M',
@@ -256,7 +256,7 @@ describe('LIS Bridge Patklin End-to-End (5 Analyzers)', () => {
     ].join('\r');
 
     const ack = await sendHl7MllpMessage('127.0.0.1', ports.f200, oru);
-    assert.match(ack, /MSA\|AA\|F200CTRL99/);
+    assert.match(ack, /MSA\|CA\|F200CTRL99/);
 
     await waitFor(() => receivedByLis.some((m) => m.sampleId === 'LAB-IMU-200'));
     const msg = receivedByLis.find((m) => m.sampleId === 'LAB-IMU-200');
