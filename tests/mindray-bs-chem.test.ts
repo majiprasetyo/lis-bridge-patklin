@@ -244,3 +244,35 @@ test('Mindray BS-240 v4.0 cleans 6-decimal zeros, handles OBX-17 rerun, Normale 
   assert.equal(out.result?.items[1].lisCode, 'SGPT');
   assert.equal(out.result?.items[1].value, '38.5');
 });
+
+test('Mindray BS-240 live full English reagent names strip method suffix and round 6-decimal floats cleanly', () => {
+  const raw = [
+    'MSH|^~\\&|||||20261216111835||ORU^R01|2|P|2.3.1||||0||ASCII|||',
+    'PID|3|||||||O|||||||||||||||||||||||',
+    'OBR|3|SUHARTONO |6|^|N|20261216104604|20261216104539|20261216104539||1^9||||20261216104539|Serum|||||||||||||||||||||||||||||||||',
+    'OBX|1|NM||Creatinine (Sarcosine Oxidase Method)|3.360198|mg/dL|-|N|||F||3.360198|20261216111813|||0|',
+    'OBX|2|NM||Urea|61.417638|mg/dL|-|N|||F||61.417638|20261216111513|||0|',
+    'OBX|3|NM||Glucose (GOD-POD Method)|89.796766|mg/dL|-|N|||F||89.796766|20261216111513|||0|',
+    'OBX|4|NM||Alanine Aminotransferase|9.903382|U/L|-|N|||F||9.903382|20261216111513|||0|',
+  ].join('\r');
+
+  const out = parseMindrayBsChemHl7Message(parseHl7Message(raw), INST, {
+    'mindray-bs-chem': {
+      CREATININE: { lisCode: 'KREA', name: 'Kreatinin', targetUnit: 'mg/dL', decimals: 2 },
+      UREA: { lisCode: 'UREUM', name: 'Ureum', targetUnit: 'mg/dL', decimals: 1 },
+      GLUCOSE: { lisCode: 'GDS', name: 'Glukosa', targetUnit: 'mg/dL', decimals: 1 },
+      'ALANINE AMINOTRANSFERASE': { lisCode: 'SGPT', name: 'SGPT / ALT', targetUnit: 'U/L', decimals: 1 },
+    },
+  });
+  assert.equal(out.kind, 'result');
+  assert.equal(out.result?.sampleId, 'SUHARTONO');
+  assert.deepEqual(
+    out.result?.items.map((i) => [i.lisCode, i.value, i.unmapped]),
+    [
+      ['KREA', '3.36', false],
+      ['UREUM', '61.4', false],
+      ['GDS', '89.8', false],
+      ['SGPT', '9.9', false],
+    ]
+  );
+});

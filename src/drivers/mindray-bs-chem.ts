@@ -58,9 +58,17 @@ function lookupChemistryMapping(
   const fallback = mappings['diasys-r910'] ?? {};
   const tables = [primary, fallback];
 
+  const expanded: string[] = [];
   for (const raw of candidates) {
     const cleaned = (raw ?? '').trim();
     if (!cleaned) continue;
+    expanded.push(cleaned);
+    // Strip parenthetical method names like "Glucose (GOD-POD Method)" or "Creatinine (Sarcosine Oxidase Method)"
+    const noParen = cleaned.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+    if (noParen && noParen !== cleaned) expanded.push(noParen);
+  }
+
+  for (const cleaned of expanded) {
     const upper = cleaned.toUpperCase();
     const compact = upper.replace(/[\s_-]+/g, '');
     for (const table of tables) {
@@ -84,28 +92,39 @@ function applyMappingConversion(
 ): { value: string; unit: string } {
   let value = rawValue.trim();
   let unit = rawUnit.trim();
+  const num = Number(value.replace(',', '.'));
 
-  if (mapping?.multiplier) {
-    const num = Number(value.replace(',', '.'));
-    if (Number.isFinite(num)) {
-      const unitRule = mapping.applyMultiplierIfUnitMatches;
-      let shouldApply = !unitRule;
-      if (unitRule) {
-        const rules = Array.isArray(unitRule) ? unitRule : [unitRule];
-        const unitLower = unit.toLowerCase();
-        shouldApply = rules.some((r) =>
-          mapping.exactUnitMatch ? unitLower === r.toLowerCase() : unitLower.includes(r.toLowerCase())
-        );
+  if (mapping?.multiplier && Number.isFinite(num)) {
+    const unitRule = mapping.applyMultiplierIfUnitMatches;
+    let shouldApply = !unitRule;
+    if (unitRule) {
+      const rules = Array.isArray(unitRule) ? unitRule : [unitRule];
+      const unitLower = unit.toLowerCase();
+      shouldApply = rules.some((r) =>
+        mapping.exactUnitMatch ? unitLower === r.toLowerCase() : unitLower.includes(r.toLowerCase())
+      );
+    }
+    if (shouldApply) {
+      const scaled = num * mapping.multiplier;
+      value =
+        typeof mapping.decimals === 'number'
+          ? scaled.toFixed(mapping.decimals)
+          : String(Number(scaled.toFixed(4)));
+      if (mapping.targetUnit) {
+        unit = mapping.targetUnit;
       }
-      if (shouldApply) {
-        const scaled = num * mapping.multiplier;
-        value =
-          typeof mapping.decimals === 'number'
-            ? scaled.toFixed(mapping.decimals)
-            : String(Number(scaled.toFixed(4)));
-        if (mapping.targetUnit) {
-          unit = mapping.targetUnit;
-        }
+      return { value, unit: unit || mapping?.targetUnit || '' };
+    }
+  }
+
+  // Round raw 6-decimal Mindray BS-240 floats (e.g. "3.360198" -> "3.36", "61.417638" -> "61.4")
+  if (Number.isFinite(num) && /^-?\d+\.\d{4,}$/.test(value)) {
+    if (typeof mapping?.decimals === 'number') {
+      value = num.toFixed(mapping.decimals);
+    } else {
+      value = cleanNumericTrailingZeros(value);
+      if (/^-?\d+\.\d{4,}$/.test(value)) {
+        value = num.toFixed(2);
       }
     }
   }
