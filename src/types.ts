@@ -63,6 +63,7 @@ export interface AppConfig {
 export interface TestMappingEntry {
   lisCode: string;
   lisCodeAliases?: string[];
+  channelNo?: string;
   name: string;
   loinc?: string;
   multiplier?: number;
@@ -112,6 +113,7 @@ export interface NormalizedLabMessage {
 
 export interface LisOrderInfo {
   sampleId: string;
+  numericSampleId?: number;
   patientId?: string;
   patientLastName?: string;
   patientFirstName?: string;
@@ -119,7 +121,7 @@ export interface LisOrderInfo {
   patientGender?: 'M' | 'F' | 'U';
   sampleType?: string; // S, U, P, C
   priority?: 'R' | 'S';
-  tests: string[]; // Instrument manufacturer/host codes (e.g., ["GLU", "CRE", "AST"])
+  tests: string[]; // Instrument manufacturer/host codes or BS-240 Channel No. (e.g., ["1", "2", "6"])
 }
 
 export interface InstrumentRuntimeStatus {

@@ -641,81 +641,152 @@ export class LisForwarder {
   private reverseMapLisCodeToInstrument(driver: DriverType, lisCode: string): string | null {
     const table = this.mappings[driver] ?? {};
     const target = lisCode.trim().toUpperCase();
+    const hasAnyChannelNo = Object.values(table).some((e) => Boolean(e.channelNo?.trim()));
+
     for (const [instrumentCode, entry] of Object.entries(table)) {
       const aliases = (entry.lisCodeAliases ?? []).map((a) => a.trim().toUpperCase());
-      if (
+      const matched =
         entry.lisCode.trim().toUpperCase() === target ||
         aliases.includes(target) ||
-        instrumentCode.trim().toUpperCase() === target
-      ) {
-        return instrumentCode;
+        instrumentCode.trim().toUpperCase() === target;
+      if (!matched) continue;
+
+      if (hasAnyChannelNo) {
+        if (entry.channelNo?.trim()) {
+          return entry.channelNo.trim();
+        }
+        continue;
       }
+      return instrumentCode;
     }
     return null;
   }
 
+  private mapLisCodesToInstrumentTests(driver: DriverType, lisCodes: string[]): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const code of lisCodes) {
+      const mappedCode = this.reverseMapLisCodeToInstrument(driver, code);
+      if (mappedCode && !seen.has(mappedCode)) {
+        seen.add(mappedCode);
+        out.push(mappedCode);
+      }
+    }
+    return out;
+  }
+
+  private async lookupGeneralLisOrder(sampleId: string, driver: DriverType): Promise<LisOrderInfo | null> {
+    try {
+      const target = this.getGeneralLisTarget();
+      if (!target.apiBaseUrl) return null;
+      const found = await this.findBase44OrderBySampleId(sampleId, target, false);
+      if (!found) return null;
+      const { order, specimen } = found;
+
+      const oiRes = await this.fetchJson(
+        this.base44Url('OrderItem', undefined, { order_id: order.id }, target.apiBaseUrl),
+        { method: 'GET' },
+        target.apiKey
+      );
+      const orderItems = extractList<Base44OrderItem>(oiRes.json);
+      const pendingItems = orderItems.filter((oi) => !oi.status || oi.status === 'menunggu');
+
+      const instrumentTests = this.mapLisCodesToInstrumentTests(
+        driver,
+        pendingItems.map((oi) => oi.test_kode)
+      );
+      const isChemistryDriver = driver === 'diasys-r910' || driver === 'mindray-bs-chem';
+      // For chemistry analyzers (DiaSys R910, Mindray BS-240), return null if no mapped chemistry tests exist.
+      // For Hematology analyzers (Mindray BC-20s/30s ORM^O01), return patient demographics whenever Order exists.
+      if (instrumentTests.length === 0 && isChemistryDriver) return null;
+
+      const nameParts = (order.nama_pasien ?? '').trim().split(/\s+/);
+      const lastName = nameParts.length > 1 ? nameParts[nameParts.length - 1] : nameParts[0] ?? '';
+      const firstName = nameParts.length > 1 ? nameParts.slice(0, -1).join(' ') : '';
+
+      return {
+        sampleId,
+        patientId: order.patient_id,
+        patientLastName: lastName,
+        patientFirstName: firstName,
+        patientDob: order.tgl_lahir ? order.tgl_lahir.replace(/-/g, '') : undefined,
+        patientGender: order.jenis_kelamin === 'L' ? 'M' : order.jenis_kelamin === 'P' ? 'F' : 'U',
+        sampleType: mapSpecimenToR910Code(specimen?.jenis_spesimen ?? pendingItems[0]?.jenis_spesimen),
+        priority: order.prioritas === 'cito' ? 'S' : 'R',
+        tests: instrumentTests,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async lookupMcuHajiOrder(sampleId: string, driver: DriverType): Promise<LisOrderInfo | null> {
+    try {
+      if (!this.cfg.base44ApiBaseUrl) return null;
+      const mcuOrder = await this.mcuHaji.lookupOrderForSample(this.cfg, sampleId, (url, init) =>
+        this.fetchJson(url, init, this.cfg.apiKey)
+      );
+      if (!mcuOrder) return null;
+
+      const instrumentTests = this.mapLisCodesToInstrumentTests(driver, mcuOrder.lisTestCodes);
+      const isChemistryDriver = driver === 'diasys-r910' || driver === 'mindray-bs-chem';
+      if (instrumentTests.length === 0 && isChemistryDriver) return null;
+
+      return {
+        sampleId: mcuOrder.sampleId,
+        patientId: mcuOrder.patientId,
+        patientFirstName: mcuOrder.patientFirstName,
+        patientLastName: mcuOrder.patientLastName,
+        patientDob: mcuOrder.patientDob,
+        patientGender: mcuOrder.patientGender,
+        sampleType: mcuOrder.sampleType,
+        priority: mcuOrder.priority ?? 'R',
+        tests: instrumentTests,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   /**
-   * Looks up pending test orders for a barcode (used by DiaSys respons 910 IDEE Host Query).
+   * Looks up pending test orders for a barcode (used by Mindray BS-240 QRY^Q02, DiaSys R910 IDEE, Mindray BC ORM^O01).
    * 1. Checks local SQLite `pending_orders` table first.
-   * 2. In `base44` mode: queries Specimen/Order/OrderItem and reverse-maps `test_kode` to analyzer codes.
-   * 3. In `generic-http` mode: calls GET `<orderQueryEndpointUrl>/<sampleId>`.
+   * 2. In `dual` mode: routes `LK-*` to LIS Umum, `MCU-*`/`PM-*` to MCU Haji Base44, or tries LIS Umum then MCU Haji.
+   * 3. In `base44` / `mcuhaji` mode: queries the configured LIS target.
+   * 4. In `generic-http` mode: calls GET `<orderQueryEndpointUrl>/<sampleId>`.
    */
   async lookupOrderForSample(sampleId: string, driver: DriverType = 'diasys-r910'): Promise<LisOrderInfo | null> {
-    const local = this.store.getPendingOrder(sampleId);
+    const cleanId = sampleId.trim();
+    if (!cleanId) return null;
+
+    const local = this.store.getPendingOrder(cleanId);
     if (local) return local;
 
-    if (this.cfg.mode === 'base44' || this.cfg.mode === 'dual') {
-      try {
-        const target = this.getGeneralLisTarget();
-        if (!target.apiBaseUrl) return null;
-        const found = await this.findBase44OrderBySampleId(sampleId, target, false);
-        if (!found) return null;
-        const { order, specimen } = found;
-
-        const oiRes = await this.fetchJson(
-          this.base44Url('OrderItem', undefined, { order_id: order.id }, target.apiBaseUrl),
-          { method: 'GET' },
-          target.apiKey
-        );
-        const orderItems = extractList<Base44OrderItem>(oiRes.json);
-        const pendingItems = orderItems.filter((oi) => !oi.status || oi.status === 'menunggu');
-
-        const instrumentTests: string[] = [];
-        for (const oi of pendingItems) {
-          const mappedCode = this.reverseMapLisCodeToInstrument(driver, oi.test_kode);
-          if (mappedCode) {
-            instrumentTests.push(mappedCode);
-          }
-        }
-        // For DiaSys chemistry analyzers, skip if no mapped chemistry tests exist.
-        // For Hematology analyzers (Mindray BC-20s/30s ORM^O01), return patient demographics whenever Order exists.
-        if (instrumentTests.length === 0 && driver === 'diasys-r910') return null;
-
-        const nameParts = (order.nama_pasien ?? '').trim().split(/\s+/);
-        const lastName = nameParts.length > 1 ? nameParts[nameParts.length - 1] : nameParts[0] ?? '';
-        const firstName = nameParts.length > 1 ? nameParts.slice(0, -1).join(' ') : '';
-
-        return {
-          sampleId,
-          patientId: order.patient_id,
-          patientLastName: lastName,
-          patientFirstName: firstName,
-          patientDob: order.tgl_lahir ? order.tgl_lahir.replace(/-/g, '') : undefined,
-          patientGender: order.jenis_kelamin === 'L' ? 'M' : order.jenis_kelamin === 'P' ? 'F' : 'U',
-          sampleType: mapSpecimenToR910Code(specimen?.jenis_spesimen ?? pendingItems[0]?.jenis_spesimen),
-          priority: order.prioritas === 'cito' ? 'S' : 'R',
-          tests: instrumentTests,
-        };
-      } catch {
-        return null;
+    if (this.cfg.mode === 'dual') {
+      if (/^LK-/i.test(cleanId)) {
+        return this.lookupGeneralLisOrder(cleanId, driver);
       }
+      if (/^(MCU|PM)-/i.test(cleanId)) {
+        return this.lookupMcuHajiOrder(cleanId, driver);
+      }
+      const fromGeneral = await this.lookupGeneralLisOrder(cleanId, driver);
+      if (fromGeneral) return fromGeneral;
+      return this.lookupMcuHajiOrder(cleanId, driver);
+    }
+
+    if (this.cfg.mode === 'base44') {
+      return this.lookupGeneralLisOrder(cleanId, driver);
+    }
+
+    if (this.cfg.mode === 'mcuhaji') {
+      return this.lookupMcuHajiOrder(cleanId, driver);
     }
 
     const baseUrl = this.cfg.orderQueryEndpointUrl;
     if (!baseUrl) return null;
 
     try {
-      const targetUrl = `${baseUrl.replace(/\/$/, '')}/${encodeURIComponent(sampleId)}`;
+      const targetUrl = `${baseUrl.replace(/\/$/, '')}/${encodeURIComponent(cleanId)}`;
       const res = await this.fetchJson(targetUrl, { method: 'GET' });
       return (res.json as LisOrderInfo | null) ?? null;
     } catch {

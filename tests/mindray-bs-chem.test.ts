@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { BridgeStore } from '../src/db/store.ts';
 import {
   buildMindrayBsChemAstmOrderResponse,
   buildMindrayBsChemQueryResponses,
@@ -8,6 +13,7 @@ import {
   parseMindrayBsChemHl7Message,
 } from '../src/drivers/mindray-bs-chem.ts';
 import { Hl7MllpEngine, MLLP, parseHl7Message, wrapMllp } from '../src/engines/hl7-mllp.ts';
+import { LisForwarder } from '../src/lis/forwarder.ts';
 import type { InstrumentConfig, TestMappingsConfig } from '../src/types.ts';
 
 const INST: InstrumentConfig = {
@@ -275,4 +281,205 @@ test('Mindray BS-240 live full English reagent names strip method suffix and rou
       ['SGPT', '9.9', false],
     ]
   );
+});
+
+test('Mindray BS-240 Dual Bidirectional Worklist routes LK-* to LIS Umum and MCU-* to MCU Haji with exact Channel No.', async () => {
+  const bsMappings: TestMappingsConfig = {
+    'mindray-bs-chem': {
+      'GLU-G': { lisCode: 'GDS', lisCodeAliases: ['GDP', 'G2PP'], channelNo: '1', name: 'Glukosa', targetUnit: 'mg/dL' },
+      ALT: { lisCode: 'SGPT', channelNo: '2', name: 'SGPT / ALT', targetUnit: 'U/L' },
+      AST: { lisCode: 'SGOT', channelNo: '3', name: 'SGOT / AST', targetUnit: 'U/L' },
+      TP: { lisCode: 'TP', channelNo: '4', name: 'Protein Total', targetUnit: 'g/dL' },
+      TG: { lisCode: 'TG', channelNo: '5', name: 'Trigliserida', targetUnit: 'mg/dL' },
+      TC: { lisCode: 'CHOL', channelNo: '6', name: 'Kolesterol Total', targetUnit: 'mg/dL' },
+      'HDL-C': { lisCode: 'HDL', channelNo: '7', name: 'HDL', targetUnit: 'mg/dL' },
+      'CREA-S': { lisCode: 'KREA', channelNo: '8', name: 'Kreatinin', targetUnit: 'mg/dL' },
+      UA: { lisCode: 'AU', channelNo: '9', name: 'Asam Urat', targetUnit: 'mg/dL' },
+      UREA: { lisCode: 'UREUM', channelNo: '10', name: 'Ureum', targetUnit: 'mg/dL' },
+      // No channelNo -> must NOT be ordered on BS-240 (run on SD Biosensor F200 instead)
+      HBA1C: { lisCode: 'HBA1C', name: 'HbA1c', targetUnit: '%' },
+    },
+  };
+
+  // Mock LIS Umum + MCU Haji HTTP server on ephemeral port
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const qParam = url.searchParams.get('q');
+    const q = qParam ? (JSON.parse(qParam) as Record<string, string>) : {};
+    res.setHeader('content-type', 'application/json');
+
+    // --- LIS Umum endpoints (/lis/...) ---
+    if (url.pathname === '/lis/Specimen') {
+      if (q.barcode === 'LK-261216-0005-SRM') {
+        res.end(JSON.stringify([{ id: 'sp-1', order_id: 'ord-1', no_lab: 'LK-261216-0005', barcode: 'LK-261216-0005-SRM', jenis_spesimen: 'Serum' }]));
+        return;
+      }
+      if (q.barcode === 'LK-261216-0006-EDTA') {
+        res.end(JSON.stringify([{ id: 'sp-2', order_id: 'ord-2', no_lab: 'LK-261216-0006', barcode: 'LK-261216-0006-EDTA', jenis_spesimen: 'Darah EDTA' }]));
+        return;
+      }
+      res.end('[]');
+      return;
+    }
+    if (url.pathname === '/lis/Order/ord-1') {
+      res.end(JSON.stringify({ id: 'ord-1', no_lab: 'LK-261216-0005', patient_id: 'PAT-5', nama_pasien: 'BUDI SANTOSO', tgl_lahir: '1980-05-12', jenis_kelamin: 'L', prioritas: 'rutin', status: 'diterima' }));
+      return;
+    }
+    if (url.pathname === '/lis/Order/ord-2') {
+      res.end(JSON.stringify({ id: 'ord-2', no_lab: 'LK-261216-0006', patient_id: 'PAT-6', nama_pasien: 'SITI AMINAH', status: 'diterima' }));
+      return;
+    }
+    if (url.pathname === '/lis/OrderItem') {
+      if (q.order_id === 'ord-1') {
+        // Patient ordered: GDS (ch 1), SGPT (ch 2), CHOL (ch 6), KREA (ch 8), plus HB (hematology) & HBA1C (F200) & already-done UREUM
+        res.end(JSON.stringify([
+          { id: 'oi-1', order_id: 'ord-1', no_lab: 'LK-261216-0005', test_kode: 'GDS', test_nama: 'Glukosa Sewaktu', status: 'menunggu' },
+          { id: 'oi-2', order_id: 'ord-1', no_lab: 'LK-261216-0005', test_kode: 'SGPT', test_nama: 'SGPT/ALT', status: 'menunggu' },
+          { id: 'oi-3', order_id: 'ord-1', no_lab: 'LK-261216-0005', test_kode: 'CHOL', test_nama: 'Kolesterol Total', status: 'menunggu' },
+          { id: 'oi-4', order_id: 'ord-1', no_lab: 'LK-261216-0005', test_kode: 'KREA', test_nama: 'Kreatinin', status: 'menunggu' },
+          { id: 'oi-5', order_id: 'ord-1', no_lab: 'LK-261216-0005', test_kode: 'HB', test_nama: 'Hemoglobin', status: 'menunggu' },
+          { id: 'oi-6', order_id: 'ord-1', no_lab: 'LK-261216-0005', test_kode: 'HBA1C', test_nama: 'HbA1c', status: 'menunggu' },
+          { id: 'oi-7', order_id: 'ord-1', no_lab: 'LK-261216-0005', test_kode: 'UREUM', test_nama: 'Ureum', status: 'diperiksa' },
+        ]));
+        return;
+      }
+      if (q.order_id === 'ord-2') {
+        // Hematology-only order -> BS-240 must return NF
+        res.end(JSON.stringify([
+          { id: 'oi-8', order_id: 'ord-2', no_lab: 'LK-261216-0006', test_kode: 'HB', test_nama: 'Hemoglobin', status: 'menunggu' },
+        ]));
+        return;
+      }
+      res.end('[]');
+      return;
+    }
+
+    // --- MCU Haji Base44 endpoints (/mcu/...) ---
+    if (url.pathname === '/mcu/Sample') {
+      res.end('[]'); // Simulate barcode with -SERUM suffix not pre-registered in Sample (falls back to PendaftaranMCU)
+      return;
+    }
+    if (url.pathname === '/mcu/PendaftaranMCU') {
+      if (q.nomor_registrasi === 'MCU-1448-1612-001') {
+        res.end(JSON.stringify([{ id: 'pend-1', jemaah_id: 'jem-1', nomor_registrasi: 'MCU-1448-1612-001', status: 'Aktif' }]));
+        return;
+      }
+      res.end('[]');
+      return;
+    }
+    if (url.pathname === '/mcu/JemaahHaji/jem-1') {
+      res.end(JSON.stringify({ id: 'jem-1', nama_jemaah: 'KARYA', jenis_kelamin: 'L', tanggal_lahir: '1983-12-19' }));
+      return;
+    }
+    if (url.pathname === '/mcu/MCUPemeriksaanItem') {
+      if (q.pendaftaran_id === 'pend-1') {
+        // Both KIM-001 (GDP) and KIM-002 (G2PP) pending -> deduplicated to channel '1'
+        // KIM-003 (HbA1c) & HEM-001 -> skipped
+        // KIM-006 (Ureum) already 'Hasil tersedia' -> skipped
+        res.end(JSON.stringify([
+          { id: 'mi-1', pendaftaran_id: 'pend-1', kode: 'KIM-001', nama: 'Glukosa Puasa', status: 'Sampel diterima' },
+          { id: 'mi-2', pendaftaran_id: 'pend-1', kode: 'KIM-002', nama: 'Glukosa 2 Jam PP', status: 'Belum' },
+          { id: 'mi-3', pendaftaran_id: 'pend-1', kode: 'KIM-003', nama: 'HbA1c', status: 'Belum' },
+          { id: 'mi-4', pendaftaran_id: 'pend-1', kode: 'KIM-004', nama: 'Kolesterol Total', status: 'Belum' },
+          { id: 'mi-5', pendaftaran_id: 'pend-1', kode: 'KIM-006', nama: 'Ureum', status: 'Hasil tersedia' },
+          { id: 'mi-6', pendaftaran_id: 'pend-1', kode: 'KIM-007', nama: 'Kreatinin', status: 'Belum' },
+          { id: 'mi-7', pendaftaran_id: 'pend-1', kode: 'KIM-009', nama: 'SGPT / ALT', status: 'Belum' },
+          { id: 'mi-8', pendaftaran_id: 'pend-1', kode: 'HEM-001', nama: 'Hemoglobin', status: 'Belum' },
+        ]));
+        return;
+      }
+      res.end('[]');
+      return;
+    }
+
+    res.end('[]');
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as net.AddressInfo).port;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bs240-bidir-'));
+  const store = new BridgeStore(path.join(tmpDir, 'bridge.db'));
+
+  try {
+    const forwarder = new LisForwarder(
+      {
+        mode: 'dual',
+        base44ApiBaseUrl: `http://127.0.0.1:${port}/mcu`,
+        apiKey: 'mcu-key',
+        generalLis: {
+          apiBaseUrl: `http://127.0.0.1:${port}/lis`,
+          apiKey: 'lis-key',
+        },
+        resultEndpointUrl: '',
+        orderQueryEndpointUrl: '',
+        timeoutMs: 3000,
+        retryIntervalMs: 5000,
+        maxRetries: 1,
+        forwardQcResults: false,
+      },
+      store,
+      bsMappings
+    );
+
+    // 1. LIS Umum barcode -> only BS-240 channels ['1', '2', '6', '8']
+    const lkOrder = await forwarder.lookupOrderForSample('LK-261216-0005-SRM', 'mindray-bs-chem');
+    assert.ok(lkOrder);
+    assert.equal(lkOrder.patientFirstName, 'BUDI');
+    assert.equal(lkOrder.patientLastName, 'SANTOSO');
+    assert.deepEqual(lkOrder.tests, ['1', '2', '6', '8']);
+
+    const qryLk = parseHl7Message(
+      'MSH|^~\\&|||||20261216113000||QRY^Q02|11|P|2.3.1||||||ASCII|||\rQRD|20261216113000|R|D|1|||RD|LK-261216-0005-SRM|OTH|||T|\rQRF||||||RCT|COR|ALL||\r'
+    );
+    const repliesLk = buildMindrayBsChemQueryResponses(qryLk, lkOrder, 'LK-261216-0005-SRM');
+    assert.equal(repliesLk.length, 2);
+    assert.ok(repliesLk[0].includes('QAK|SR|OK|'));
+    // Verify MSH-15 is empty on DSR^Q03 query response (per Mindray BS-240 v4.0 spec)
+    const dsrMshFields = repliesLk[1].split('\r')[0].split('|');
+    assert.equal(dsrMshFields[14], '', 'MSH-15 must be empty on query response DSR^Q03');
+    assert.ok(repliesLk[1].includes('DSP|21||LK-261216-0005-SRM|||'));
+    assert.ok(repliesLk[1].includes('DSP|29||1^^^|||'));
+    assert.ok(repliesLk[1].includes('DSP|30||2^^^|||'));
+    assert.ok(repliesLk[1].includes('DSP|31||6^^^|||'));
+    assert.ok(repliesLk[1].includes('DSP|32||8^^^|||'));
+
+    // 2. MCU Haji barcode with -SERUM suffix -> deduplicated channels ['1', '6', '8', '2'], skips HbA1c/Hem/completed Ureum
+    const mcuOrder = await forwarder.lookupOrderForSample('MCU-1448-1612-001-SERUM', 'mindray-bs-chem');
+    assert.ok(mcuOrder);
+    assert.equal(mcuOrder.patientLastName, 'KARYA');
+    assert.deepEqual(mcuOrder.tests, ['1', '6', '8', '2']);
+
+    const qryMcu = parseHl7Message(
+      'MSH|^~\\&|||||20261216113005||QRY^Q02|12|P|2.3.1||||||ASCII|||\rQRD|20261216113005|R|D|2|||RD|MCU-1448-1612-001-SERUM|OTH|||T|\rQRF||||||RCT|COR|ALL||\r'
+    );
+    const repliesMcu = buildMindrayBsChemQueryResponses(qryMcu, mcuOrder, 'MCU-1448-1612-001-SERUM');
+    assert.equal(repliesMcu.length, 2);
+    // Ensure DSP|22 Sample IDs for the two distinct barcodes do NOT collide
+    const lkSampleNo = /DSP\|22\|\|(\d+)\|\|\|/.exec(repliesLk[1])?.[1];
+    const mcuSampleNo = /DSP\|22\|\|(\d+)\|\|\|/.exec(repliesMcu[1])?.[1];
+    assert.ok(lkSampleNo && mcuSampleNo && lkSampleNo !== mcuSampleNo, 'Distinct barcodes must receive distinct DSP|22 Sample IDs');
+
+    // 3. Hematology-only LIS order -> returns null so BS-240 receives QAK|SR|NF|
+    const hemOnly = await forwarder.lookupOrderForSample('LK-261216-0006-EDTA', 'mindray-bs-chem');
+    assert.equal(hemOnly, null);
+    const repliesNf = buildMindrayBsChemQueryResponses(qryLk, hemOnly, 'LK-261216-0006-EDTA');
+    assert.equal(repliesNf.length, 1);
+    assert.ok(repliesNf[0].includes('QAK|SR|NF|'));
+
+    // 4. Channel No. fallback parsing when OBX-4 is blank/unrecognized but OBX-3 has Channel No. '8' (CREA-S)
+    const chFallbackRaw = [
+      'MSH|^~\\&|||||20261216114000||ORU^R01|9|P|2.3.1||||0||ASCII|||',
+      'PID|1||||KARYA||19831219000000|M|||||||||||||||||||||||',
+      'OBR|1|MCU-1448-1612-001-SERUM|1002|^|N||20261216113900||||||||Serum|||||||||||||||||||||||||||||||||',
+      'OBX|1|NM|8||0.92|mg/dL|-|N|||F||0.92|20261216113900|||0|',
+    ].join('\r');
+    const chParsed = parseMindrayBsChemHl7Message(parseHl7Message(chFallbackRaw), INST, bsMappings);
+    assert.equal(chParsed.kind, 'result');
+    assert.equal(chParsed.result?.items[0].lisCode, 'KREA');
+    assert.equal(chParsed.result?.items[0].unmapped, false);
+  } finally {
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

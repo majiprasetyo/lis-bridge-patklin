@@ -13,6 +13,7 @@ export type McuHajiFlag = 'Normal' | 'Abnormal' | 'H' | 'L' | 'Critical';
 export interface McuHajiSample {
   id: string;
   sample_code: string;
+  sample_type?: string;
   pendaftaran_id?: string;
   registration_id?: string;
   registration_number?: string;
@@ -20,6 +21,18 @@ export interface McuHajiSample {
   patient_name?: string;
   jenis_kelamin?: 'L' | 'P';
   puskesmas?: string;
+}
+
+export interface McuHajiOrderLookupResult {
+  sampleId: string;
+  patientId?: string;
+  patientFirstName?: string;
+  patientLastName?: string;
+  patientDob?: string; // YYYYMMDD
+  patientGender?: 'M' | 'F' | 'U';
+  sampleType?: string; // S, U, P, C
+  priority?: 'R' | 'S';
+  lisTestCodes: string[];
 }
 
 export interface McuHajiPendaftaran {
@@ -158,6 +171,80 @@ const CODE_TO_MCUHAJI_KODES: Record<string, string[]> = {
 const THOUSANDS_INTEGER_KODES = new Set(['HEM-002', 'HEM-005']);
 const ROUNDED_INTEGER_KODES = new Set(['HEM-006', 'HEM-007', 'HEM-008', 'HEM-009', 'HEM-010', 'HEM-011']);
 const ITEM_UPDATABLE_STATUSES = new Set(['', 'Belum', 'Sampel diterima', 'Dalam pemeriksaan']);
+
+const MCUHAJI_KODE_TO_LIS_CODE: Record<string, string> = {
+  // Kimia Klinik
+  'KIM-001': 'GDP',
+  'KIM-002': 'G2PP',
+  'KIM-003': 'HBA1C',
+  'KIM-004': 'CHOL',
+  'KIM-005': 'TG',
+  'KIM-006': 'UREUM',
+  'KIM-007': 'KREA',
+  'KIM-008': 'SGOT',
+  'KIM-009': 'SGPT',
+  // Hematologi
+  'HEM-001': 'HB',
+  'HEM-002': 'LEU',
+  'HEM-003': 'ERI',
+  'HEM-004': 'HT',
+  'HEM-005': 'TROM',
+  'HEM-006': 'DIFF-BAS',
+  'HEM-007': 'DIFF-EOS',
+  'HEM-008': 'DIFF-BAT',
+  'HEM-009': 'DIFF-NEU',
+  'HEM-010': 'DIFF-LIM',
+  'HEM-011': 'DIFF-MON',
+  // Urine Lengkap
+  'URI-004': 'U-LEU',
+  'URI-005': 'U-NIT',
+  'URI-006': 'U-PH',
+  'URI-007': 'U-URO',
+  'URI-008': 'U-PROT',
+  'URI-009': 'U-BLD',
+  'URI-010': 'U-GLU',
+  'URI-011': 'U-BJ',
+  'URI-012': 'U-KET',
+  'URI-013': 'U-BIL',
+  TSH: 'TSH',
+};
+
+function mapMcuItemToLisCode(item: McuHajiPemeriksaanItem): string | null {
+  const kode = (item.kode ?? '').trim().toUpperCase();
+  if (kode && MCUHAJI_KODE_TO_LIS_CODE[kode]) {
+    return MCUHAJI_KODE_TO_LIS_CODE[kode];
+  }
+  const nama = (item.nama ?? '').trim().toLowerCase();
+  if (!nama) return kode || null;
+  if (nama.includes('glukosa puasa') || nama.includes('gdp')) return 'GDP';
+  if (nama.includes('2 jam') || nama.includes('2 jpp') || nama.includes('g2pp')) return 'G2PP';
+  if (nama.includes('glukosa') || nama.includes('gula darah')) return 'GDS';
+  if (nama.includes('kolesterol total')) return 'CHOL';
+  if (nama.includes('hdl')) return 'HDL';
+  if (nama.includes('ldl')) return 'LDL';
+  if (nama.includes('trigliserida')) return 'TG';
+  if (nama.includes('ureum') || nama.includes('urea')) return 'UREUM';
+  if (nama.includes('kreatinin') || nama.includes('creatinin')) return 'KREA';
+  if (nama.includes('asam urat') || nama.includes('uric acid')) return 'AU';
+  if (nama.includes('sgot') || nama.includes('ast')) return 'SGOT';
+  if (nama.includes('sgpt') || nama.includes('alt')) return 'SGPT';
+  if (nama.includes('protein total')) return 'TP';
+  if (nama.includes('albumin') && !nama.includes('mikro')) return 'ALB';
+  if (nama.includes('bilirubin total')) return 'BILT';
+  if (nama.includes('bilirubin direk') || nama.includes('bilirubin direct')) return 'BILD';
+  if (nama.includes('alkali fosfatase') || nama === 'alp') return 'ALP';
+  if (nama.includes('gamma gt') || nama === 'ggt') return 'GGT';
+  if (nama.includes('hba1c')) return 'HBA1C';
+  return kode || null;
+}
+
+function mapMcuSampleTypeCode(sampleType?: string, barcode?: string): string {
+  const s = `${sampleType ?? ''} ${barcode ?? ''}`.toLowerCase();
+  if (s.includes('urin')) return 'U';
+  if (s.includes('plasma')) return 'P';
+  if (s.includes('csf') || s.includes('liquor')) return 'C';
+  return 'S';
+}
 
 function extractList<T>(json: unknown): T[] {
   if (Array.isArray(json)) return json as T[];
@@ -422,7 +509,8 @@ export class McuHajiAdapter {
     baseUrl: string,
     sampleId: string,
     completedDateIso: string | undefined,
-    fetchJson: McuHajiFetchFn
+    fetchJson: McuHajiFetchFn,
+    allowNameAndFuzzyFallback = true
   ): Promise<{
     pendaftaran: McuHajiPendaftaran;
     jemaah?: McuHajiJemaah;
@@ -432,7 +520,7 @@ export class McuHajiAdapter {
     const cleanId = sampleId.trim();
     if (!cleanId) return null;
 
-    // 1. Exact match by Sample.sample_code (e.g., "MCU-1448-0912-037-EDTA")
+    // 1. Exact match by Sample.sample_code (e.g., "MCU-1448-0912-037-EDTA" or "MCU-1448-0912-037-SERUM")
     const sampRes = await fetchJson(buildEntityUrl(baseUrl, 'Sample', undefined, { sample_code: cleanId }, 10), {
       method: 'GET',
     });
@@ -455,22 +543,32 @@ export class McuHajiAdapter {
     }
 
     // 2. Exact match by PendaftaranMCU.nomor_registrasi or id_pendaftaran (e.g., "MCU-1448-0912-037")
-    for (const field of ['nomor_registrasi', 'id_pendaftaran'] as const) {
-      const pRes = await fetchJson(
-        buildEntityUrl(baseUrl, 'PendaftaranMCU', undefined, { [field]: cleanId }, 10),
-        { method: 'GET' }
-      );
-      const pends = extractList<McuHajiPendaftaran>(pRes.json);
-      if (pends.length > 0) {
-        const pendaftaran = pends[0];
-        let jemaah: McuHajiJemaah | undefined;
-        if (pendaftaran.jemaah_id) {
-          const jRes = await fetchJson(buildEntityUrl(baseUrl, 'JemaahHaji', pendaftaran.jemaah_id), { method: 'GET' });
-          jemaah = (jRes.json as McuHajiJemaah | null) ?? undefined;
+    //    Also supports tube-suffixed barcodes (e.g. "MCU-1448-0912-037-SERUM") if Sample row was not pre-created.
+    const regCandidates = [cleanId];
+    const suffixMatch = /^((?:MCU|PM)-[^-]+-\d+-\d+)-[A-Z0-9]+$/i.exec(cleanId);
+    if (suffixMatch && suffixMatch[1] && !regCandidates.includes(suffixMatch[1])) {
+      regCandidates.push(suffixMatch[1]);
+    }
+    for (const candidateReg of regCandidates) {
+      for (const field of ['nomor_registrasi', 'id_pendaftaran'] as const) {
+        const pRes = await fetchJson(
+          buildEntityUrl(baseUrl, 'PendaftaranMCU', undefined, { [field]: candidateReg }, 10),
+          { method: 'GET' }
+        );
+        const pends = extractList<McuHajiPendaftaran>(pRes.json);
+        if (pends.length > 0) {
+          const pendaftaran = pends[0];
+          let jemaah: McuHajiJemaah | undefined;
+          if (pendaftaran.jemaah_id) {
+            const jRes = await fetchJson(buildEntityUrl(baseUrl, 'JemaahHaji', pendaftaran.jemaah_id), { method: 'GET' });
+            jemaah = (jRes.json as McuHajiJemaah | null) ?? undefined;
+          }
+          return { pendaftaran, jemaah };
         }
-        return { pendaftaran, jemaah };
       }
     }
+
+    if (!allowNameAndFuzzyFallback) return null;
 
     // 3. Name + trailing registration sequence pattern (e.g., "ASEP MULYANA 037" -> nama="ASEP MULYANA", seq="037")
     const { namePart, seqDigits } = parseNameAndSeqSampleId(cleanId);
@@ -919,6 +1017,62 @@ export class McuHajiAdapter {
       writtenCount,
       skippedLockedCount,
       nomorRegistrasi: pendaftaran.nomor_registrasi,
+    };
+  }
+
+  /**
+   * Looks up pending test orders from MCU Haji Base44 for bidirectional analyzer Host Query
+   * (e.g., Mindray BS-240 barcode scanner QRY^Q02 -> DSR^Q03).
+   */
+  async lookupOrderForSample(
+    cfg: LisConfig,
+    sampleId: string,
+    fetchJson: McuHajiFetchFn
+  ): Promise<McuHajiOrderLookupResult | null> {
+    const baseUrl = cfg.base44ApiBaseUrl;
+    if (!baseUrl) return null;
+
+    const cleanId = sampleId.trim();
+    if (!cleanId) return null;
+
+    // Strict barcode/registration match only (no risky fuzzy matching during automated worklist download)
+    const resolved = await this.resolveRegistration(baseUrl, cleanId, undefined, fetchJson, false);
+    if (!resolved) return null;
+
+    const { pendaftaran, jemaah, sample } = resolved;
+    const itemsRes = await fetchJson(
+      buildEntityUrl(baseUrl, 'MCUPemeriksaanItem', undefined, { pendaftaran_id: pendaftaran.id }, 200),
+      { method: 'GET' }
+    );
+    const mcuItems = extractList<McuHajiPemeriksaanItem>(itemsRes.json);
+    const pendingItems = mcuItems.filter((mi) => ITEM_UPDATABLE_STATUSES.has((mi.status ?? '').trim()));
+
+    const lisTestCodes: string[] = [];
+    const seen = new Set<string>();
+    for (const mi of pendingItems) {
+      const lisCode = mapMcuItemToLisCode(mi);
+      if (lisCode && !seen.has(lisCode)) {
+        seen.add(lisCode);
+        lisTestCodes.push(lisCode);
+      }
+    }
+
+    const fullName = (jemaah?.nama_jemaah ?? sample?.patient_name ?? '').trim();
+    const nameParts = fullName ? fullName.split(/\s+/) : [];
+    const lastName = nameParts.length > 1 ? nameParts[nameParts.length - 1] : nameParts[0] ?? '';
+    const firstName = nameParts.length > 1 ? nameParts.slice(0, -1).join(' ') : '';
+    const genderRaw = jemaah?.jenis_kelamin ?? sample?.jenis_kelamin;
+
+    return {
+      sampleId: cleanId,
+      patientId: pendaftaran.nomor_registrasi || pendaftaran.jemaah_id,
+      patientFirstName: firstName,
+      patientLastName: lastName,
+      patientDob: jemaah?.tanggal_lahir ? jemaah.tanggal_lahir.replace(/\D/g, '').slice(0, 8) : undefined,
+      patientGender: genderRaw === 'L' ? 'M' : genderRaw === 'P' ? 'F' : 'U',
+      sampleType: mapMcuSampleTypeCode(sample?.sample_type, cleanId),
+      priority: 'R',
+      lisTestCodes,
     };
   }
 }

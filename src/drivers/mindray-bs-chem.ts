@@ -82,6 +82,17 @@ function lookupChemistryMapping(
       }
     }
   }
+
+  // Fallback: match by configured BS-240 Channel No. (OBX-3) when OBX-4 test name did not match
+  for (const cleaned of expanded) {
+    for (const table of tables) {
+      for (const [k, v] of Object.entries(table)) {
+        if (v.channelNo && v.channelNo.trim() === cleaned) {
+          return { key: k, entry: v };
+        }
+      }
+    }
+  }
   return null;
 }
 
@@ -219,14 +230,22 @@ export function parseMindrayBsChemHl7Message(
     return { kind: 'ack' };
   }
 
-  // Host Query: QRY^Q02 (Single barcode or group query)
+  // Host Query: QRY^Q02 (Single barcode in QRD-8, single Sample ID in QRF-4/QRF-5, or group query)
   if (msgType.startsWith('QRY')) {
     const qrd = hl7.segments.find((s) => s.name === 'QRD');
-    const barcode = (qrd?.fields[8] ?? '').trim();
+    const qrf = hl7.segments.find((s) => s.name === 'QRF');
+    let queryId = (qrd?.fields[8] ?? '').trim();
+    if (!queryId) {
+      const startId = (qrf?.fields[4] ?? '').trim();
+      const endId = (qrf?.fields[5] ?? '').trim();
+      if (startId && (!endId || startId === endId)) {
+        queryId = startId;
+      }
+    }
     return {
       kind: 'query',
-      querySampleId: barcode || undefined,
-      isGroupQuery: !barcode,
+      querySampleId: queryId || undefined,
+      isGroupQuery: !queryId,
     };
   }
 
@@ -401,9 +420,30 @@ export function parseMindrayBsChemHl7Message(
   };
 }
 
+// Daily deterministic positive integer allocator for BS-240 DSP|22 (Sample ID)
+// Starts at 1001 to avoid colliding with manual sample IDs (1..999) entered earlier in the day.
+let bsSampleSeqDate = '';
+let bsSampleSeqNext = 1001;
+const bsSampleSeqByBarcode = new Map<string, number>();
+
+function allocateBsSampleId(barcode: string, ts: string): number {
+  const dayKey = ts.slice(0, 8);
+  if (bsSampleSeqDate !== dayKey) {
+    bsSampleSeqDate = dayKey;
+    bsSampleSeqNext = 1001;
+    bsSampleSeqByBarcode.clear();
+  }
+  const key = barcode.trim().toUpperCase();
+  const existing = bsSampleSeqByBarcode.get(key);
+  if (existing !== undefined) return existing;
+  const allocated = bsSampleSeqNext++;
+  bsSampleSeqByBarcode.set(key, allocated);
+  return allocated;
+}
+
 /**
  * Builds QCK^Q02 (+ DSR^Q03 when order found) in response to Mindray BS Chemistry QRY^Q02
- * (P/N 046-000978-00(3.0), pp. 29–30, 36–41).
+ * (P/N 046-000977-00(4.0), pp. 29–42 & P/N 046-000978-00(3.0), pp. 29–30, 36–41).
  */
 export function buildMindrayBsChemQueryResponses(
   incoming: ParsedHl7Message,
@@ -418,7 +458,10 @@ export function buildMindrayBsChemQueryResponses(
   const qrd = incoming.segments.find((s) => s.name === 'QRD');
   const qrf = incoming.segments.find((s) => s.name === 'QRF');
 
-  const qakStatus = order && order.tests.length > 0 ? 'OK' : 'NF';
+  const uniqueTests = order
+    ? Array.from(new Set(order.tests.map((t) => t.trim()).filter(Boolean)))
+    : [];
+  const qakStatus = order && uniqueTests.length > 0 ? 'OK' : 'NF';
   const qckMsh = [
     'MSH',
     incoming.encodingChars || '^~\\&',
@@ -445,15 +488,17 @@ export function buildMindrayBsChemQueryResponses(
 
   const qck = [
     qckMsh,
-    `MSA|AA|${ctrlId}|Message accepted|||0`,
+    `MSA|AA|${ctrlId}|Message accepted|||0|`,
     'ERR|0|',
     `QAK|SR|${qakStatus}|`,
   ].join('\r') + '\r';
 
-  if (!order || order.tests.length === 0) {
+  if (!order || uniqueTests.length === 0) {
     return [qck];
   }
 
+  // Per Mindray BS-series v4.0 spec (Section 1.3.2): MSH-15 is empty for QRY^Q02 query responses
+  // ('P' is only used when LIS pushes unsolicited orders without a QRY^Q02).
   const dsrMsh = [
     'MSH',
     incoming.encodingChars || '^~\\&',
@@ -469,7 +514,7 @@ export function buildMindrayBsChemQueryResponses(
     incoming.version || '2.3.1',
     '',
     '',
-    'P',
+    '',
     '',
     '',
     charSet,
@@ -485,20 +530,27 @@ export function buildMindrayBsChemQueryResponses(
     ? qrf.fields.join('|')
     : `QRF|${receivingFacility}|${ts}|${ts}|||RCT|COR|ALL||`;
 
-  const patientName = [order.patientFirstName, order.patientLastName].filter(Boolean).join(' ').trim();
+  const barcode = (order.sampleId || queriedSampleId).trim();
+  const patientName = [order.patientFirstName, order.patientLastName]
+    .filter(Boolean)
+    .join(' ')
+    .trim()
+    .slice(0, 32);
   const dob = order.patientDob ? `${order.patientDob.replace(/\D/g, '').slice(0, 8)}000000` : '';
   const sampleTypeMap: Record<string, string> = { S: 'serum', P: 'plasma', U: 'urine', C: 'CSF' };
   const sampleType = sampleTypeMap[(order.sampleType ?? 'S').toUpperCase()] ?? 'serum';
   const stat = order.priority === 'S' ? 'Y' : 'N';
+  const bsSex = order.patientGender === 'M' ? 'M' : order.patientGender === 'F' ? 'F' : 'O';
+  const numericSampleId = order.numericSampleId ?? allocateBsSampleId(barcode, ts);
 
   const dspValues: Record<number, string> = {
     1: order.patientId ?? '',
     3: patientName,
     4: dob,
-    5: order.patientGender ?? 'U',
+    5: bsSex,
     15: 'outpatient',
-    21: order.sampleId || queriedSampleId,
-    22: '1',
+    21: barcode,
+    22: String(numericSampleId),
     23: ts,
     24: stat,
     26: sampleType,
@@ -508,13 +560,13 @@ export function buildMindrayBsChemQueryResponses(
   for (let seq = 1; seq <= 28; seq++) {
     dspLines.push(`DSP|${seq}||${dspValues[seq] ?? ''}|||`);
   }
-  order.tests.forEach((testCode, idx) => {
+  uniqueTests.forEach((testCode, idx) => {
     dspLines.push(`DSP|${29 + idx}||${testCode}^^^|||`);
   });
 
   const dsr = [
     dsrMsh,
-    `MSA|AA|${ctrlId}|Message accepted|||0`,
+    `MSA|AA|${ctrlId}|Message accepted|||0|`,
     'ERR|0|',
     'QAK|SR|OK|',
     qrdLine,
