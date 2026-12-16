@@ -198,12 +198,23 @@ export function parseMindrayBc20s30sMessage(
       const g = normalizeGenderFromMindray(seg.fields[8] ?? '');
       if (g) patientGender = g;
     } else if (seg.name === 'OBR') {
-      const sid = (seg.fields[3] || seg.fields[2] || '').split('^')[0]?.trim();
+      const obr2 = (seg.fields[2] ?? '').split('^')[0]?.trim();
+      const obr3 = (seg.fields[3] ?? '').split('^')[0]?.trim();
+      const sid = obr3 || obr2;
       if (sid) sampleId = sid;
 
       const obr4 = (seg.fields[4] ?? '').trim().toUpperCase();
       if (obr4.startsWith('00003') || obr4.includes('QCR') || sampleId.toUpperCase().startsWith('QC')) {
         isQc = true;
+      }
+      if (isQc) {
+        // Mindray 3107 QC ORU^R01 carries QC Lot No. in OBR-3 (or OBR-2 / PID-3) and QC Level in OBX 05001 or OBR-15
+        if (obr2) deviceMetadata.qcLot = obr2;
+        else if (obr3 && obr3.length >= 4) deviceMetadata.qcLot = obr3;
+        const obr15 = (seg.fields[15] ?? '').split('^')[0]?.trim();
+        if (obr15 && !deviceMetadata.qcLevel) {
+          deviceMetadata.qcLevel = obr15;
+        }
       }
 
       const obsTime = (seg.fields[7] ?? '').trim();

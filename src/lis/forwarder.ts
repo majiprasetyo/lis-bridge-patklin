@@ -11,9 +11,11 @@ import type {
 import {
   HEMATOLOGY_DIFF_PARAMS,
   HEMATOLOGY_DRIVERS,
+  classifySampleForHematology,
   extractHematologyRowFromMessage,
   parseAnalyzerValue,
 } from './hematology-rules.ts';
+import { deliverQcToGeneralLis } from './qc-forwarder.ts';
 import {
   McuHajiAdapter,
   comparePersonNames,
@@ -597,20 +599,34 @@ export class LisForwarder {
 
   private async deliverOne(outboxId: number, currentAttempts: number, payloadJson: string): Promise<void> {
     try {
+      const msg = JSON.parse(payloadJson) as NormalizedLabMessage;
+      if (msg.isQc) {
+        if (this.cfg.mode === 'dual' || this.cfg.mode === 'base44') {
+          const target = this.getGeneralLisTarget();
+          await deliverQcToGeneralLis(msg, target, (url, init) =>
+            this.fetchJson(url, init, target.apiKey)
+          );
+        } else if (this.cfg.mode === 'generic-http' && this.cfg.resultEndpointUrl) {
+          await this.fetchJson(this.cfg.resultEndpointUrl, {
+            method: 'POST',
+            body: msg,
+          });
+        }
+        this.store.markOutboxSent(outboxId);
+        return;
+      }
+
       if (this.cfg.mode === 'dual') {
-        const msg = JSON.parse(payloadJson) as NormalizedLabMessage;
         await this.deliverDual(msg);
       } else if (this.cfg.mode === 'mcuhaji') {
-        const msg = JSON.parse(payloadJson) as NormalizedLabMessage;
         await this.mcuHaji.deliverMessage(this.cfg, msg, (url, init) => this.fetchJson(url, init));
       } else if (this.cfg.mode === 'base44') {
-        const msg = JSON.parse(payloadJson) as NormalizedLabMessage;
         await this.deliverToBase44(msg);
       } else {
         if (!this.cfg.resultEndpointUrl) return;
         await this.fetchJson(this.cfg.resultEndpointUrl, {
           method: 'POST',
-          body: JSON.parse(payloadJson),
+          body: msg,
         });
       }
       this.store.markOutboxSent(outboxId);
@@ -708,7 +724,10 @@ export class LisForwarder {
   }
 
   async enqueueAndTrySend(msg: NormalizedLabMessage): Promise<{ resultId: number; outboxId: number }> {
-    const saved = this.store.saveLabResult(msg, this.cfg.forwardQcResults);
+    const classification = classifySampleForHematology(msg.sampleId, msg.patientName, msg.isQc);
+    const isBackground = classification.skip && classification.kind === 'background';
+    const shouldForwardQc = this.cfg.forwardQcResults && !isBackground;
+    const saved = this.store.saveLabResult(msg, shouldForwardQc);
     void this.flushOnce();
     return saved;
   }

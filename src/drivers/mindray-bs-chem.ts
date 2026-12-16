@@ -233,18 +233,22 @@ export function parseMindrayBsChemHl7Message(
   if (hl7.sendingFacility) deviceMetadata.sendingFacility = hl7.sendingFacility;
   if (obr?.fields[4]) deviceMetadata.universalServiceId = obr.fields[4];
 
-  // MSH-16 === '2' -> QC result (MSH + OBR only; OBR-2=testNo, OBR-3=testName, OBR-13=controlName, OBR-20=qcResult)
+  // MSH-16 === '2' -> QC result (MSH + OBR only; OBR-2=testNo, OBR-3=testName, OBR-13=controlName, OBR-14=lotNo, OBR-17=level, OBR-20=qcResult)
   if (msh16 === '2') {
     const testNo = (obr?.fields[2] ?? '').trim();
     const testName = (obr?.fields[3] ?? '').trim();
     const controlNames = (obr?.fields[13] ?? 'QC').trim();
+    const lotNos = (obr?.fields[14] ?? '').trim();
+    const levels = (obr?.fields[17] ?? '').trim();
+    if (lotNos) deviceMetadata.qcLot = lotNos.split('^')[0]?.trim() || lotNos;
+    if (levels) deviceMetadata.qcLevel = levels.split('^')[0]?.trim() || levels;
     const qcVals = (obr?.fields[20] ?? '').split('^').map((v) => v.trim()).filter(Boolean);
     const mapped = lookupChemistryMapping(mappings, testName, testNo);
     const items: NormalizedResultItem[] = qcVals.map((val, idx) => ({
       rawCode: testName || testNo || `QC-${idx + 1}`,
       lisCode: mapped?.entry.lisCode ?? (testName || testNo || 'QC').toUpperCase(),
       name: mapped?.entry.name ?? (testName || `QC ${testNo}`),
-      value: val,
+      value: cleanNumericTrailingZeros(val),
       valueType: Number.isFinite(Number(val)) ? 'numeric' : 'qualitative',
       completedAt: (obr?.fields[7] ?? '').trim() || undefined,
       unmapped: !mapped,
