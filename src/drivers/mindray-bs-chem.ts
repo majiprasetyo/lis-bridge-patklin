@@ -115,8 +115,17 @@ function applyMappingConversion(
 
 function normalizeAbnormalFlag(flag?: string): string | undefined {
   const f = (flag ?? '').trim().toUpperCase();
-  if (!f || f === 'N') return undefined;
+  if (!f || f === 'N' || f === 'NORMAL' || f === 'NORMALE') return undefined;
   return f;
+}
+
+function cleanNumericTrailingZeros(raw: string): string {
+  const s = raw.trim();
+  if (!/^-?\d+\.\d+$/.test(s)) return s;
+  // Mindray BS-240 often sends 6 decimal places like "57.000000" or "98.200000"
+  if (!/000$/.test(s)) return s;
+  const n = Number(s);
+  return Number.isFinite(n) ? String(n) : s;
 }
 
 function cleanPatientName(raw?: string): string | undefined {
@@ -264,7 +273,19 @@ export function parseMindrayBsChemHl7Message(
   const fillerOrderNo = (obr?.fields[3] ?? '').trim();
   const patientId = (pid?.fields[2] ?? '').trim() || undefined;
   const patientName = cleanPatientName(pid?.fields[5]);
-  const sampleId = barcode || fillerOrderNo || patientId || 'UNKNOWN';
+  let sampleId = barcode || fillerOrderNo || patientId || 'UNKNOWN';
+  // Without barcode scanner, OBR-2 is empty and OBR-3 is often a daily sequence ("1", "32");
+  // prefer PID-5 patientName (e.g. "KARYA 001", "DENI M RAMDANI 002") over daily counter.
+  if (!barcode && /^\d{1,4}$/.test(sampleId)) {
+    const preferred =
+      (patientId && /^(MCU|PM|LK)-/i.test(patientId) ? patientId : undefined) ||
+      patientName ||
+      patientId;
+    if (preferred && !/^\d{1,4}$/.test(preferred)) {
+      deviceMetadata.dailySampleNo = sampleId;
+      sampleId = preferred;
+    }
+  }
   const sampleType = (obr?.fields[15] ?? '').trim() || undefined;
   const obrObsTime = (obr?.fields[7] ?? '').trim() || undefined;
   if (obr?.fields[10]) deviceMetadata.samplePosition = obr.fields[10].trim();
@@ -285,6 +306,7 @@ export function parseMindrayBsChemHl7Message(
     const resultStatus = (obx.fields[11] ?? 'F').trim() || 'F';
     const completedAt = (obx.fields[14] ?? '').trim() || obrObsTime;
     const operatorId = (obx.fields[16] ?? '').trim() || undefined;
+    const isRerun = (obx.fields[17] ?? '').trim() === '1';
 
     // Serum Index (SI): OBX-5 is "L^H^I" -> store as metadata, not as a clinical test item
     if (testName.toUpperCase() === 'SI' && rawVal.includes('^')) {
@@ -297,16 +319,17 @@ export function parseMindrayBsChemHl7Message(
 
     const mapped = lookupChemistryMapping(mappings, testName, testId);
     const converted = applyMappingConversion(effectiveRawVal, rawUnit, mapped?.entry);
+    const cleanedVal = valType === 'NM' ? cleanNumericTrailingZeros(converted.value) : converted.value;
     const rawCode = testName || testId;
-    const isNumeric = valType === 'NM' && Number.isFinite(Number(converted.value.replace(',', '.')));
+    const isNumeric = valType === 'NM' && Number.isFinite(Number(cleanedVal.replace(',', '.')));
 
-    items.push({
+    const item: NormalizedResultItem = {
       rawCode,
       lisCode: mapped?.entry.lisCode ?? rawCode.toUpperCase(),
       lisCodeAliases: mapped?.entry.lisCodeAliases,
       name: mapped?.entry.name ?? (testName || testId),
       loinc: mapped?.entry.loinc,
-      value: converted.value,
+      value: cleanedVal,
       unit: converted.unit || undefined,
       referenceRange: refRange,
       abnormalFlag,
@@ -315,7 +338,17 @@ export function parseMindrayBsChemHl7Message(
       completedAt,
       operatorId,
       unmapped: !mapped,
-    });
+    };
+
+    // Per Mindray BS-series Section 1.2.5: rerun sends original + rerun OBX; replace with latest rerun result
+    const existingIdx = items.findIndex((x) => x.lisCode === item.lisCode && x.rawCode === item.rawCode);
+    if (existingIdx >= 0) {
+      if (isRerun) {
+        items[existingIdx] = item;
+      }
+    } else {
+      items.push(item);
+    }
   }
 
   if (items.length === 0) {

@@ -217,3 +217,30 @@ test('Mindray BS Chemistry ASTM E1394-97 parses PR results, QR QC, CR calibratio
   assert.ok(okReply[0].includes('|SA|'));
   assert.ok(okReply[2].includes('UREA^UREA^1^1\\CREA^CREA^1^1'));
 });
+
+test('Mindray BS-240 v4.0 cleans 6-decimal zeros, handles OBX-17 rerun, Normale flag, and PID-5 Name without barcode', () => {
+  const raw = [
+    'MSH|^~\\&|||||20261216100000||ORU^R01|1410|P|2.3.1||||0||ASCII|||',
+    'PID|1410||||KARYA 001||19831219000000|M|||||||||||||||||||||||',
+    'OBR|1||32|Mindray^BS-240|N||20261216095500||||||||Serum||||||||||||||||||||||||||||||||||',
+    'OBX|1|NM|25|HDL C|57.000000|mg/dL|40.000000-|Normale|||F||56.786086|20261216095500|||0|',
+    'OBX|2|NM|5|ALT|41.200000|U/L|0-40|H|||F||41.2|20261216095500|||0|',
+    'OBX|3|NM|5|ALT|38.500000|U/L|0-40|N|||F||38.5|20261216095800|||1|',
+  ].join('\r');
+
+  const out = parseMindrayBsChemHl7Message(parseHl7Message(raw), INST, {
+    'mindray-bs-chem': {
+      'HDL-C': { lisCode: 'HDL', name: 'HDL Kolesterol', targetUnit: 'mg/dL' },
+      ALT: { lisCode: 'SGPT', name: 'SGPT / ALT', targetUnit: 'U/L' },
+    },
+  });
+  assert.equal(out.kind, 'result');
+  assert.equal(out.result?.sampleId, 'KARYA 001');
+  assert.equal(out.result?.deviceMetadata.dailySampleNo, '32');
+  assert.equal(out.result?.items.length, 2, 'Rerun OBX-17=1 replaces original ALT result');
+  assert.equal(out.result?.items[0].lisCode, 'HDL');
+  assert.equal(out.result?.items[0].value, '57');
+  assert.equal(out.result?.items[0].abnormalFlag, undefined, 'Normale normalized to normal');
+  assert.equal(out.result?.items[1].lisCode, 'SGPT');
+  assert.equal(out.result?.items[1].value, '38.5');
+});
