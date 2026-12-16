@@ -422,20 +422,89 @@ export function comparePersonNames(
   return { similarity: bestSim, distance: bestDist };
 }
 
-export function parseNameAndSeqSampleId(sampleId: string): { namePart: string; seqDigits?: string } {
-  const trimmed = sampleId.trim();
-  // Supports trailing sequence with optional 1-2 letter suffix (e.g. "ASEP MULYANA 037", "DEDEH S 22A", "MASLIHATI 24 A", "NATI 017AB")
-  const match = /^(.+?)[\s_-]+(\d{1,4})(?:\s*[A-Za-z]{1,2})?$/.exec(trimmed);
-  if (!match) {
-    return { namePart: normalizePersonName(trimmed) };
+export type GlucosePhaseHint = 'GDP' | 'G2PP' | 'GDS';
+
+/**
+ * Parses analyzer-typed Sample IDs with optional glucose phase tags (2PP, 2JPP, G2PP, GDP, PUASA)
+ * and optional trailing sequence digits (e.g., "ASEP MULYANA 037", "ELA N 2PP", "SRI SULASTRI 2JPP").
+ * Strips glucose phase tags FIRST so "2PP"/"2JPP" is never misinterpreted as sequence "002".
+ */
+export function parseNameAndSeqSampleId(sampleId: string): {
+  namePart: string;
+  seqDigits?: string;
+  glucosePhase?: GlucosePhaseHint;
+} {
+  let working = sampleId.trim();
+  let glucosePhase: GlucosePhaseHint | undefined;
+
+  // Strip leading/trailing glucose phase markers (e.g. "2PP", "2JPP", "2 JPP", "2 JAM PP", "G2PP", "GD2PP", "GDP", "PUASA", "GDS")
+  const g2ppRe = /(?:^|[\s_-]+)(?:GD?2\s*J?PP|2\s*JAM\s*PP|2\s*J?PP|(?<=[\s_-])PP)(?:$|[\s_-]+)/i;
+  const gdpRe = /(?:^|[\s_-]+)(?:GDP|GD\s*PUASA|PUASA)(?:$|[\s_-]+)/i;
+  const gdsRe = /(?:^|[\s_-]+)(?:GDS|SEWAKTU)(?:$|[\s_-]+)/i;
+
+  if (g2ppRe.test(working)) {
+    glucosePhase = 'G2PP';
+    working = working.replace(new RegExp(g2ppRe.source, 'gi'), ' ').trim();
+  } else if (gdpRe.test(working)) {
+    glucosePhase = 'GDP';
+    working = working.replace(new RegExp(gdpRe.source, 'gi'), ' ').trim();
+  } else if (gdsRe.test(working)) {
+    glucosePhase = 'GDS';
+    working = working.replace(new RegExp(gdsRe.source, 'gi'), ' ').trim();
   }
-  return {
-    namePart: normalizePersonName(match[1]),
-    seqDigits: match[2].padStart(3, '0'),
-  };
+
+  // Supports trailing sequence with optional 1-2 letter suffix (e.g. "ASEP MULYANA 037", "DEDEH S 22A", "MASLIHATI 24 A", "NATI 017AB")
+  const match = /^(.+?)[\s_-]+(\d{1,4})(?:\s*[A-Za-z]{1,2})?$/.exec(working);
+  const out: { namePart: string; seqDigits?: string; glucosePhase?: GlucosePhaseHint } = match
+    ? {
+        namePart: normalizePersonName(match[1]),
+        seqDigits: match[2].padStart(3, '0'),
+      }
+    : { namePart: normalizePersonName(working) };
+  if (glucosePhase) {
+    out.glucosePhase = glucosePhase;
+  }
+  return out;
 }
 
-function getCandidateMcuKodes(item: NormalizedResultItem): { mappedKodes: string[]; fallbackNames: string[] } {
+function matchesInitialAbbreviation(inputName: string, registeredName: string): boolean {
+  const aWords = normalizePersonName(inputName).split(' ').filter(Boolean);
+  const bWords = normalizePersonName(registeredName).split(' ').filter(Boolean);
+  if (aWords.length < 2 || bWords.length < aWords.length) return false;
+  let hasInitial = false;
+  for (let i = 0; i < aWords.length; i++) {
+    const aw = aWords[i];
+    const bw = bWords[i];
+    if (aw.length === 1) {
+      hasInitial = true;
+      if (!bw.startsWith(aw)) return false;
+    } else if (aw !== bw) {
+      return false;
+    }
+  }
+  return hasInitial;
+}
+
+const GLUCOSE_CODES = new Set(['GDS', 'GDP', 'G2PP', 'GLU', 'GLU-G', 'GLUCOSE', 'GLU-HK', 'GLU-O']);
+
+function isGlucoseItem(item: NormalizedResultItem): boolean {
+  const codes = [item.lisCode, item.rawCode, ...(item.lisCodeAliases ?? [])].map((c) => c.trim().toUpperCase());
+  return codes.some((c) => GLUCOSE_CODES.has(c) || c.startsWith('GLUCOSE'));
+}
+
+function getCandidateMcuKodes(
+  item: NormalizedResultItem,
+  glucosePhase?: GlucosePhaseHint
+): { mappedKodes: string[]; fallbackNames: string[] } {
+  if (glucosePhase && isGlucoseItem(item)) {
+    if (glucosePhase === 'G2PP') {
+      return { mappedKodes: ['KIM-002'], fallbackNames: ['G2PP', 'GLUKOSA 2 JAM PP'] };
+    }
+    if (glucosePhase === 'GDP') {
+      return { mappedKodes: ['KIM-001'], fallbackNames: ['GDP', 'GLUKOSA PUASA'] };
+    }
+  }
+
   const mapped = new Set<string>();
   const fallback = new Set<string>();
   const addCode = (c?: string) => {
@@ -570,27 +639,28 @@ export class McuHajiAdapter {
 
     if (!allowNameAndFuzzyFallback) return null;
 
-    // 3. Name + trailing registration sequence pattern (e.g., "ASEP MULYANA 037" -> nama="ASEP MULYANA", seq="037")
+    // 3. Name + optional trailing sequence (e.g. "ASEP MULYANA 037", "ELA N 2PP", "NUNUG 2PP", "TATSA 2JPP")
     const { namePart, seqDigits } = parseNameAndSeqSampleId(cleanId);
     if (!namePart || namePart.length < 3) return null;
 
     const allJemaah = await this.getAllJemaah(baseUrl, fetchJson);
     const exactMatches = allJemaah.filter((j) => normalizePersonName(j.nama_jemaah || '') === namePart);
-    const prefixMatches =
-      exactMatches.length > 0
-        ? exactMatches
-        : allJemaah.filter((j) => {
-            const jName = normalizePersonName(j.nama_jemaah || '');
-            return (
-              jName.startsWith(`${namePart} `) ||
-              (jName.length >= 4 && namePart.startsWith(`${jName} `))
-            );
-          });
+    const isExactOnly = exactMatches.length > 0;
+    const prefixMatches = isExactOnly
+      ? exactMatches
+      : allJemaah.filter((j) => {
+          const jName = normalizePersonName(j.nama_jemaah || '');
+          return (
+            jName.startsWith(`${namePart} `) ||
+            (jName.length >= 4 && namePart.startsWith(`${jName} `)) ||
+            matchesInitialAbbreviation(namePart, jName)
+          );
+        });
 
     if (prefixMatches.length > 0) {
-      // Gather registrations for exact/prefix matched Jemaah candidates
+      // Gather registrations for exact/prefix/initial matched Jemaah candidates
       const candidates: Array<{ pendaftaran: McuHajiPendaftaran; jemaah: McuHajiJemaah }> = [];
-      for (const j of prefixMatches.slice(0, 10)) {
+      for (const j of prefixMatches.slice(0, 15)) {
         const pRes = await fetchJson(
           buildEntityUrl(baseUrl, 'PendaftaranMCU', undefined, { jemaah_id: j.id }, 20),
           { method: 'GET' }
@@ -609,23 +679,40 @@ export class McuHajiAdapter {
         }
       }
 
-      if (candidates.length === 1) {
-        return candidates[0];
+      // Clinical guard: when matching by prefix/initial WITHOUT a sequence number,
+      // prefer active (not Selesai/Batal) registrations and never attach a first-name-only
+      // sample like "CUCU 2PP" to an unrelated completed registration from a prior month.
+      let pool = candidates;
+      if (!seqDigits) {
+        const activePool = candidates.filter((c) => {
+          const st = (c.pendaftaran.status ?? '').trim().toLowerCase();
+          return st !== 'selesai' && st !== 'batal';
+        });
+        if (activePool.length > 0) {
+          pool = activePool;
+        } else if (!isExactOnly) {
+          pool = [];
+        }
       }
 
-      if (candidates.length > 1) {
+      if (pool.length === 1) {
+        return pool[0];
+      }
+
+      if (pool.length > 1) {
         if (completedDateIso) {
-          const byDate = candidates.filter((c) => c.pendaftaran.tanggal_registrasi === completedDateIso);
+          const byDate = pool.filter((c) => c.pendaftaran.tanggal_registrasi === completedDateIso);
           if (byDate.length === 1) return byDate[0];
+          if (byDate.length > 1) pool = byDate;
         }
-        const uniqueJemaahIds = new Set(candidates.map((c) => c.jemaah.id));
+        const uniqueJemaahIds = new Set(pool.map((c) => c.jemaah.id));
         if (uniqueJemaahIds.size === 1) {
-          candidates.sort((a, b) =>
+          pool.sort((a, b) =>
             (b.pendaftaran.tanggal_registrasi || '').localeCompare(a.pendaftaran.tanggal_registrasi || '')
           );
-          return candidates[0];
+          return pool[0];
         }
-        const desc = candidates
+        const desc = pool
           .slice(0, 5)
           .map((c) => `${c.jemaah.nama_jemaah} (${c.pendaftaran.nomor_registrasi})`)
           .join(', ');
@@ -781,27 +868,52 @@ export class McuHajiAdapter {
     let skippedLockedCount = 0;
     const nowIso = new Date().toISOString();
     const targetStatus = cfg.mcuHajiResultStatus ?? 'Draft';
+    const { glucosePhase } = parseNameAndSeqSampleId(msg.sampleId);
+
+    const resolveEffectiveMcuKode = (mi: McuHajiPemeriksaanItem): string => {
+      const direct = (mi.kode ?? '').trim().toUpperCase();
+      if (direct) return direct;
+      const masterKode = mi.test_id ? (masterById.get(mi.test_id)?.kode ?? '').trim().toUpperCase() : '';
+      if (masterKode) return masterKode;
+      const inferredLis = mapMcuItemToLisCode(mi);
+      if (inferredLis) {
+        const mappedList = CODE_TO_MCUHAJI_KODES[inferredLis.toUpperCase()];
+        if (mappedList && mappedList.length > 0) return mappedList[0].toUpperCase();
+      }
+      return '';
+    };
 
     for (const item of msg.items) {
       if (item.valueType === 'graphic' || item.valueType === 'flag') continue;
 
-      const { mappedKodes, fallbackNames } = getCandidateMcuKodes(item);
+      const { mappedKodes, fallbackNames } = getCandidateMcuKodes(item, glucosePhase);
       let matchedItem: McuHajiPemeriksaanItem | undefined;
       let matchedMaster: McuHajiMasterTest | undefined;
       let matchedKode = '';
 
-      // 1. Match strictly by MCUPemeriksaanItem.kode using explicit mapped MCU Haji codes first (e.g. HEM-003 before URI-015 "Eri")
-      for (const code of [...mappedKodes, ...fallbackNames]) {
-        const foundByKode = mcuItems.find((mi) => mi.kode && mi.kode.trim().toUpperCase() === code);
-        if (foundByKode) {
-          matchedItem = foundByKode;
-          matchedKode = foundByKode.kode!.trim().toUpperCase();
-          break;
+      // 1. Match by effective MCU kode (explicit MCUPemeriksaanItem.kode, MasterTest.kode via test_id, or inferred from nama when kode is blank).
+      //    When multiple codes apply (e.g. KIM-001 GDP vs KIM-002 G2PP without an explicit phase tag), prefer an item that is still pending!
+      const orderedCodes = [...mappedKodes, ...fallbackNames];
+      const matchingItems: Array<{ mi: McuHajiPemeriksaanItem; kode: string }> = [];
+      for (const code of orderedCodes) {
+        const found = mcuItems.find((mi) => resolveEffectiveMcuKode(mi) === code);
+        if (found && !matchingItems.some((x) => x.mi.id === found.id)) {
+          matchingItems.push({ mi: found, kode: resolveEffectiveMcuKode(found) || code });
         }
       }
-      // 2. Fallback to exact MasterTest/item name ONLY for items whose kode is blank (e.g. TSH)
+      if (matchingItems.length > 0) {
+        const preferredPending =
+          !glucosePhase && matchingItems.length > 1
+            ? matchingItems.find((x) => ITEM_UPDATABLE_STATUSES.has((x.mi.status ?? '').trim()))
+            : undefined;
+        const chosen = preferredPending ?? matchingItems[0];
+        matchedItem = chosen.mi;
+        matchedKode = chosen.kode;
+      }
+
+      // 2. Fallback to exact item name ONLY for items whose kode is blank (e.g. TSH)
       if (!matchedItem) {
-        for (const code of [...mappedKodes, ...fallbackNames]) {
+        for (const code of orderedCodes) {
           const foundByName = mcuItems.find(
             (mi) => !mi.kode?.trim() && mi.nama.trim().toUpperCase() === code
           );

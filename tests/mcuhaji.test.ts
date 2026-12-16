@@ -596,3 +596,171 @@ test('Dual mode routes LK-... and unprefixed general patients to LIS Umum (with 
     generalServer.close();
   }
 });
+
+test('Glukosa 2 Jam PP (2PP / 2JPP) strips phase tag, routes to KIM-002 (including blank-kode items), matches initials/active only, and rejects old Selesai CUCU', async () => {
+  // 1. Parser must NOT misread "2PP"/"2JPP" as sequence digits "002"
+  assert.deepEqual(parseNameAndSeqSampleId('ELA N 2PP'), {
+    namePart: 'ELA N',
+    glucosePhase: 'G2PP',
+  });
+  assert.deepEqual(parseNameAndSeqSampleId('NUNUG 2PP'), {
+    namePart: 'NUNUG',
+    glucosePhase: 'G2PP',
+  });
+  assert.deepEqual(parseNameAndSeqSampleId('SRI SULASTRI 2JPP'), {
+    namePart: 'SRI SULASTRI',
+    glucosePhase: 'G2PP',
+  });
+  assert.deepEqual(parseNameAndSeqSampleId('TATSA 2JPP'), {
+    namePart: 'TATSA',
+    glucosePhase: 'G2PP',
+  });
+
+  const created: Array<Record<string, unknown>> = [];
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const q = url.searchParams.get('q') ? JSON.parse(url.searchParams.get('q')!) : {};
+    let body: Record<string, unknown> = {};
+    if (req.method === 'POST' || req.method === 'PUT') {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    }
+    res.setHeader('content-type', 'application/json');
+
+    if (req.method === 'GET' && url.pathname === '/api/entities/Sample') return res.end('[]');
+    if (req.method === 'GET' && url.pathname === '/api/entities/JemaahHaji') {
+      return res.end(
+        JSON.stringify([
+          { id: 'j-ela', nama_jemaah: 'ELA NURLELA', jenis_kelamin: 'P' },
+          { id: 'j-nunug', nama_jemaah: 'NUNUG NUGRAHA', jenis_kelamin: 'L' },
+          { id: 'j-sri', nama_jemaah: 'SRI SULASTRI', jenis_kelamin: 'P' },
+          { id: 'j-tatsa', nama_jemaah: 'TATSA AKSARANI ARTILUHUNG', jenis_kelamin: 'P' },
+          { id: 'j-cucu-old', nama_jemaah: 'CUCU MARYAM', jenis_kelamin: 'P' },
+        ])
+      );
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/PendaftaranMCU') {
+      if (q.jemaah_id === 'j-ela') return res.end(JSON.stringify([{ id: 'p-ela', jemaah_id: 'j-ela', nomor_registrasi: 'MCU-1448-1612-007', tanggal_registrasi: '2026-12-16', status: 'Sudah Terdaftar' }]));
+      if (q.jemaah_id === 'j-nunug') return res.end(JSON.stringify([{ id: 'p-nunug', jemaah_id: 'j-nunug', nomor_registrasi: 'MCU-1448-1612-006', tanggal_registrasi: '2026-12-16', status: 'Sudah Terdaftar' }]));
+      if (q.jemaah_id === 'j-sri') return res.end(JSON.stringify([{ id: 'p-sri', jemaah_id: 'j-sri', nomor_registrasi: 'MCU-1448-1612-002', tanggal_registrasi: '2026-12-16', status: 'Sudah Terdaftar' }]));
+      if (q.jemaah_id === 'j-tatsa') return res.end(JSON.stringify([{ id: 'p-tatsa', jemaah_id: 'j-tatsa', nomor_registrasi: 'MCU-1448-1512-004', tanggal_registrasi: '2026-12-15', status: 'Sudah Terdaftar' }]));
+      if (q.jemaah_id === 'j-cucu-old') return res.end(JSON.stringify([{ id: 'p-cucu', jemaah_id: 'j-cucu-old', nomor_registrasi: 'MCU-1448-0038', tanggal_registrasi: '2026-10-19', status: 'Selesai' }]));
+      return res.end('[]');
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/MasterTest') {
+      return res.end(
+        JSON.stringify([
+          { id: 'mt-gdp', kode: 'KIM-001', name: 'Glukosa Puasa', unit: 'mg/dL', category: 'Kimia Klinik' },
+          { id: 'mt-g2pp', kode: 'KIM-002', name: 'Glukosa 2 Jam PP', unit: 'mg/dL', category: 'Kimia Klinik' },
+        ])
+      );
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/MCUPemeriksaanItem') {
+      if (q.pendaftaran_id === 'p-sri') {
+        // Real bug case: Sri Sulastri has BLANK kode on Glukosa Puasa & Glukosa 2 Jam PP
+        return res.end(
+          JSON.stringify([
+            { id: 'i-sri-gdp', pendaftaran_id: 'p-sri', kode: '', nama: 'Glukosa Puasa', kelompok: 'Kimia Klinik', status: 'Belum' },
+            { id: 'i-sri-g2pp', pendaftaran_id: 'p-sri', kode: '', nama: 'Glukosa 2 Jam PP', kelompok: 'Kimia Klinik', status: 'Belum' },
+          ])
+        );
+      }
+      return res.end(
+        JSON.stringify([
+          { id: `i-${q.pendaftaran_id}-gdp`, pendaftaran_id: q.pendaftaran_id, test_id: 'mt-gdp', kode: 'KIM-001', nama: 'Glukosa Puasa', kelompok: 'Kimia Klinik', status: 'Hasil tersedia' },
+          { id: `i-${q.pendaftaran_id}-g2pp`, pendaftaran_id: q.pendaftaran_id, test_id: 'mt-g2pp', kode: 'KIM-002', nama: 'Glukosa 2 Jam PP', kelompok: 'Kimia Klinik', status: 'Belum' },
+        ])
+      );
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/TestResult') return res.end('[]');
+    if (req.method === 'POST' && url.pathname === '/api/entities/TestResult') {
+      created.push(body);
+      return res.end(JSON.stringify({ id: `tr-${created.length}`, ...body }));
+    }
+    if (req.method === 'PUT' && url.pathname.startsWith('/api/entities/MCUPemeriksaanItem/')) {
+      return res.end(JSON.stringify({ ok: true }));
+    }
+    res.statusCode = 404;
+    res.end('{}');
+  });
+
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const port = (server.address() as { port: number }).port;
+  try {
+    const adapter = new McuHajiAdapter();
+    const cfg: LisConfig = {
+      mode: 'mcuhaji',
+      base44ApiBaseUrl: `http://127.0.0.1:${port}/api/entities`,
+      mcuHajiResultStatus: 'Draft',
+      resultEndpointUrl: '',
+      orderQueryEndpointUrl: '',
+      apiKey: 'tok',
+      timeoutMs: 5000,
+      retryIntervalMs: 5000,
+      maxRetries: 3,
+      forwardQcResults: false,
+    };
+    const fetchJson = async (u: string, init: { method: 'GET' | 'POST' | 'PUT' | 'PATCH'; body?: unknown }) => {
+      const r = await fetch(u, {
+        method: init.method,
+        headers: { 'content-type': 'application/json' },
+        body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      });
+      return { status: r.status, json: await r.json() };
+    };
+    const mkGluMsg = (sampleId: string, val: string): NormalizedLabMessage => ({
+      instrumentId: 'mindray-bs-chem-1',
+      instrumentName: 'Mindray BS Chemistry Analyzer',
+      driver: 'mindray-bs-chem',
+      protocol: 'HL7-MLLP',
+      receivedAt: '2026-12-16T06:23:52.000Z',
+      sampleId,
+      isQc: false,
+      comments: [],
+      deviceMetadata: {},
+      items: [
+        {
+          rawCode: 'Glucose (GOD-POD Method)',
+          lisCode: 'GDS',
+          lisCodeAliases: ['GDP', 'G2PP'],
+          name: 'Glukosa',
+          value: val,
+          unit: 'mg/dL',
+          valueType: 'numeric',
+          completedAt: '20261216132300',
+          unmapped: false,
+        },
+      ],
+    });
+
+    const r1 = await adapter.deliverMessage(cfg, mkGluMsg('ELA N 2PP', '100.1'), fetchJson);
+    assert.equal(r1.nomorRegistrasi, 'MCU-1448-1612-007');
+    const r2 = await adapter.deliverMessage(cfg, mkGluMsg('NUNUG 2PP', '110.9'), fetchJson);
+    assert.equal(r2.nomorRegistrasi, 'MCU-1448-1612-006');
+    const r3 = await adapter.deliverMessage(cfg, mkGluMsg('SRI SULASTRI 2JPP', '178.2'), fetchJson);
+    assert.equal(r3.nomorRegistrasi, 'MCU-1448-1612-002');
+    const r4 = await adapter.deliverMessage(cfg, mkGluMsg('TATSA 2JPP', '91.7'), fetchJson);
+    assert.equal(r4.nomorRegistrasi, 'MCU-1448-1512-004');
+
+    // ALL 4 must be written specifically to "Glukosa 2 Jam PP" (NOT Glukosa Puasa!)
+    assert.equal(created.length, 4);
+    assert.deepEqual(
+      created.map((c) => [c.registration_number, c.test_name, c.result_value]),
+      [
+        ['MCU-1448-1612-007', 'Glukosa 2 Jam PP', '100,1'],
+        ['MCU-1448-1612-006', 'Glukosa 2 Jam PP', '110,9'],
+        ['MCU-1448-1612-002', 'Glukosa 2 Jam PP', '178,2'],
+        ['MCU-1448-1512-004', 'Glukosa 2 Jam PP', '91,7'],
+      ]
+    );
+
+    // 5. "CUCU 2PP" must NOT wrongly match an old completed ("Selesai") October patient "CUCU MARYAM"
+    await assert.rejects(
+      () => adapter.deliverMessage(cfg, mkGluMsg('CUCU 2PP', '79.3'), fetchJson),
+      /tidak ditemukan/
+    );
+  } finally {
+    server.close();
+  }
+});

@@ -340,13 +340,19 @@ export class LisForwarder {
 
   private findMatchingOrderItem(
     item: NormalizedResultItem,
-    orderItems: Base44OrderItem[]
+    orderItems: Base44OrderItem[],
+    glucosePhase?: 'GDP' | 'G2PP' | 'GDS'
   ): Base44OrderItem | undefined {
     const candidates = new Set<string>([
       item.lisCode.trim().toUpperCase(),
       item.rawCode.trim().toUpperCase(),
       ...(item.lisCodeAliases ?? []).map((a) => a.trim().toUpperCase()),
     ]);
+    // Respect explicit glucose phase tag in Sample ID (e.g. "2PP"/"2JPP" -> G2PP, "GDP"/"PUASA" -> GDP)
+    if (glucosePhase && (candidates.has('GDS') || candidates.has('GDP') || candidates.has('G2PP') || candidates.has('GLU'))) {
+      const exactPhase = orderItems.find((oi) => oi.test_kode.trim().toUpperCase() === glucosePhase);
+      if (exactPhase) return exactPhase;
+    }
     return orderItems.find((oi) => candidates.has(oi.test_kode.trim().toUpperCase()));
   }
 
@@ -393,11 +399,12 @@ export class LisForwarder {
     let writtenCount = 0;
     let skippedLockedCount = 0;
     const nowIso = new Date().toISOString();
+    const { glucosePhase } = parseNameAndSeqSampleId(msg.sampleId);
 
     for (const item of msg.items) {
       if (item.valueType === 'graphic' || item.valueType === 'flag') continue;
 
-      const matchedOi = this.findMatchingOrderItem(item, orderItems);
+      const matchedOi = this.findMatchingOrderItem(item, orderItems, glucosePhase);
       if (!matchedOi) continue;
 
       // For 5-part hematology with complete diff count, write normalized 100%-total diff count below instead of raw decimals
