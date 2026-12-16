@@ -86,7 +86,11 @@ test('Mindray BS Chemistry HL7 ORU^R01 parses Sample (MSH-16=0), Calibration (1)
   const qcOut = parseMindrayBsChemHl7Message(parseHl7Message(qcRaw), INST, MAPPINGS);
   assert.equal(qcOut.kind, 'result');
   assert.equal(qcOut.result?.isQc, true);
-  assert.equal(qcOut.result?.items.length, 2);
+  assert.equal(qcOut.results?.length, 2, 'Two packed controls (QUAL1^QUAL2) split into 2 per-level QC messages');
+  assert.equal(qcOut.results?.[0].deviceMetadata.qcLot, '1111');
+  assert.equal(qcOut.results?.[0].deviceMetadata.qcLevel, 'L');
+  assert.equal(qcOut.results?.[1].deviceMetadata.qcLot, '2222');
+  assert.equal(qcOut.results?.[1].deviceMetadata.qcLevel, 'M');
   assert.ok(qcOut.ack?.includes('||||2||ASCII'));
 });
 

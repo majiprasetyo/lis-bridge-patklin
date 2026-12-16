@@ -89,7 +89,7 @@ export function normalizeQcLevel(
   const checkToken = (raw?: string): '1' | '2' | '3' | undefined => {
     const s = (raw ?? '').trim().toUpperCase();
     if (!s) return undefined;
-    if (s === '1' || s === 'L' || s === 'LOW' || s === 'L1' || s === 'LEVEL 1' || s === 'LEVEL1' || s === 'QC1') {
+    if (s === '1' || s === 'L' || s === 'LOW' || s === 'L1' || s === 'LV1' || s === 'LVL1' || s === 'LEVEL 1' || s === 'LEVEL1' || s === 'QC1') {
       return '1';
     }
     if (
@@ -101,13 +101,15 @@ export function normalizeQcLevel(
       s === 'NORM' ||
       s === 'NORMAL' ||
       s === 'L2' ||
+      s === 'LV2' ||
+      s === 'LVL2' ||
       s === 'LEVEL 2' ||
       s === 'LEVEL2' ||
       s === 'QC2'
     ) {
       return '2';
     }
-    if (s === '3' || s === 'H' || s === 'HIGH' || s === 'L3' || s === 'LEVEL 3' || s === 'LEVEL3' || s === 'QC3') {
+    if (s === '3' || s === 'H' || s === 'HIGH' || s === 'L3' || s === 'LV3' || s === 'LVL3' || s === 'LEVEL 3' || s === 'LEVEL3' || s === 'QC3') {
       return '3';
     }
     return undefined;
@@ -116,12 +118,12 @@ export function normalizeQcLevel(
   const direct = checkToken(rawLevel);
   if (direct) return direct;
 
-  const combined = `${sampleId ?? ''} ${patientName ?? ''}`.trim().toUpperCase();
+  const combined = `${rawLevel ?? ''} ${sampleId ?? ''} ${patientName ?? ''}`.trim().toUpperCase();
   if (!combined) return undefined;
 
-  if (/\b(LEVEL\s*1|L1|LOW|QC[-_\s]?1|QC[-_\s]?L)\b/.test(combined)) return '1';
-  if (/\b(LEVEL\s*2|L2|NORM(?:AL)?|MED(?:IUM)?|QC[-_\s]?2|QC[-_\s]?[NM])\b/.test(combined)) return '2';
-  if (/\b(LEVEL\s*3|L3|HIGH|QC[-_\s]?3|QC[-_\s]?H)\b/.test(combined)) return '3';
+  if (/\b(LEVEL\s*1|LVL?\s*1|L1|LOW|QC[-_\s]?1|QC[-_\s]?L)\b/.test(combined)) return '1';
+  if (/\b(LEVEL\s*2|LVL?\s*2|L2|NORM(?:AL)?|MED(?:IUM)?|QC[-_\s]?2|QC[-_\s]?[NM])\b/.test(combined)) return '2';
+  if (/\b(LEVEL\s*3|LVL?\s*3|L3|HIGH|QC[-_\s]?3|QC[-_\s]?H)\b/.test(combined)) return '3';
 
   // Sysmex / Mindray lot-style IDs like "QC-61041101" / "QC-61041102" / "QC-61041103"
   const tailMatch = /(?:^|[-_\s])QC[-_]?\d{4,}(0[123])$/i.exec(combined);
@@ -198,7 +200,11 @@ export function matchQcMaterial(
     }
     const mAlat = normalizeAlatName(m.alat);
     if (mAlat) {
-      if (instNorm.includes(mAlat) || mAlat.includes(instNorm) || instIdNorm.includes(mAlat)) {
+      const sameSeries =
+        (instNorm.includes('mindraybs') && /bs\d{2,4}|mindraybs/.test(mAlat)) ||
+        (instNorm.includes('mindraybc') && /bc\d{2,4}|mindraybc/.test(mAlat)) ||
+        (instNorm.includes('sysmex') && /xn\d{2,4}|sysmex/.test(mAlat));
+      if (instNorm.includes(mAlat) || mAlat.includes(instNorm) || instIdNorm.includes(mAlat) || sameSeries) {
         score += 30;
       } else {
         // Explicit mismatch with a different analyzer model (e.g. Sysmex vs Mindray)

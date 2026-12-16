@@ -274,7 +274,7 @@ describe('Base44 LIS Labkes PWK Integration End-to-End', () => {
       'L|1|N',
     ]);
 
-    await waitFor(() => results.some((r) => r.test_kode === 'GDP'));
+    await waitFor(() => results.some((r) => r.test_kode === 'GDP') && orders[0].status === 'diperiksa');
 
     const gdpResult = results.find((r) => r.test_kode === 'GDP');
     assert.ok(gdpResult);

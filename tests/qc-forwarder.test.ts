@@ -3,6 +3,7 @@ import http from 'node:http';
 import test from 'node:test';
 import { BridgeStore } from '../src/db/store.ts';
 import { parseMindrayBc20s30sMessage } from '../src/drivers/mindray-bc20s-30s.ts';
+import { parseMindrayBsChemHl7Message } from '../src/drivers/mindray-bs-chem.ts';
 import { parseHl7Message } from '../src/engines/hl7-mllp.ts';
 import { LisForwarder } from '../src/lis/forwarder.ts';
 import {
@@ -252,5 +253,114 @@ test('Auto-QC forwards 3-level Mindray BC-5150 HL7 QC to LIS Umum QcRun (and ski
   } finally {
     await new Promise<void>((r) => genServer.close(() => r()));
     await new Promise<void>((r) => mcuServer.close(() => r()));
+  }
+});
+
+test('Auto-QC splits Mindray BS-240 2-level CCM Lv1/Lv2 packed OBR into Level 1 and Level 2 QcRun entries', async () => {
+  assert.equal(normalizeQcLevel('CCM Lv1'), '1');
+  assert.equal(normalizeQcLevel('CCM Lv2'), '2');
+
+  const materials: GeneralLisQcMaterial[] = [
+    {
+      id: 'qm-au-1',
+      nama_bahan: 'CCM Lv1',
+      level: '1',
+      lot: '059326005',
+      test_kode: 'AU',
+      alat: 'Mindray BS-240',
+      mean_target: 4.5,
+      sd_target: 0.3,
+      status_lot: 'baseline',
+    },
+    {
+      id: 'qm-au-2',
+      nama_bahan: 'CCM Lv2',
+      level: '2',
+      lot: '059426007',
+      test_kode: 'AU',
+      alat: 'Mindray BS-240',
+      mean_target: 8.8,
+      sd_target: 0.5,
+      status_lot: 'baseline',
+    },
+  ];
+  const createdQcRuns: GeneralLisQcRun[] = [];
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    let body: Record<string, unknown> = {};
+    if (req.method === 'POST' || req.method === 'PUT') {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    }
+    res.setHeader('content-type', 'application/json');
+    if (req.method === 'GET' && url.pathname === '/api/entities/QcMaterial') {
+      return res.end(JSON.stringify(materials));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/QcRun') {
+      return res.end(JSON.stringify(createdQcRuns));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/entities/QcRun') {
+      const row = { ...(body as unknown as GeneralLisQcRun), id: `qr-${createdQcRuns.length + 1}` };
+      createdQcRuns.push(row);
+      return res.end(JSON.stringify(row));
+    }
+    res.end('[]');
+  });
+
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const port = (server.address() as { port: number }).port;
+  try {
+    const store = new BridgeStore(':memory:');
+    const forwarder = new LisForwarder(
+      {
+        mode: 'base44',
+        base44ApiBaseUrl: `http://127.0.0.1:${port}/api/entities`,
+        apiKey: 'k',
+        resultEndpointUrl: '',
+        orderQueryEndpointUrl: '',
+        timeoutMs: 3000,
+        retryIntervalMs: 5000,
+        maxRetries: 2,
+        forwardQcResults: true,
+      },
+      store
+    );
+
+    const bsInst = {
+      id: 'mindray-bs-chem-1',
+      name: 'Mindray BS-240',
+      driver: 'mindray-bs-chem' as const,
+      enabled: true,
+      transport: 'tcp-server' as const,
+      host: '0.0.0.0',
+      port: 5250,
+    };
+    const rawQc = [
+      'MSH|^~\\&|||||20261216080500||ORU^R01|1|P|2.3.1||||2||ASCII|||',
+      'OBR|1|9|UA|^|||20261216080000||||2|1^2|CCM Lv1^CCM Lv2|059326005^059426007|20270601^20270601||L^H|4.500000^8.800000|0.300000^0.500000|4.450000^8.900000||||||||||||||||||||||||||||',
+    ].join('\r');
+    const parsed = parseMindrayBsChemHl7Message(parseHl7Message(rawQc), bsInst, {
+      'mindray-bs-chem': { UA: { lisCode: 'AU', channelNo: '9', name: 'Asam Urat', targetUnit: 'mg/dL', decimals: 2 } },
+    });
+    assert.equal(parsed.kind, 'result');
+    assert.equal(parsed.results?.length, 2);
+
+    for (const msg of parsed.results!) {
+      store.saveLabResult(msg, true);
+    }
+    await forwarder.flushOnce();
+
+    assert.equal(createdQcRuns.length, 2);
+    assert.equal(createdQcRuns[0].qc_material_id, 'qm-au-1');
+    assert.equal(createdQcRuns[0].level, '1');
+    assert.equal(createdQcRuns[0].nilai, 4.45);
+    assert.equal(createdQcRuns[0].status, 'diterima');
+    assert.equal(createdQcRuns[1].qc_material_id, 'qm-au-2');
+    assert.equal(createdQcRuns[1].level, '2');
+    assert.equal(createdQcRuns[1].nilai, 8.9);
+    assert.equal(createdQcRuns[1].status, 'diterima');
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
   }
 });

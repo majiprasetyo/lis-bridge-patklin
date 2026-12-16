@@ -283,9 +283,16 @@ export class LisBridgeApp {
             }
             return replies;
           }
-          if (outcome.kind === 'result' && outcome.result) {
-            outcome.result.rawLogId = rawLogId;
-            await this.forwarder.enqueueAndTrySend(outcome.result);
+          if (outcome.kind === 'result') {
+            const list = outcome.results && outcome.results.length > 0
+              ? outcome.results
+              : outcome.result
+              ? [outcome.result]
+              : [];
+            for (const msg of list) {
+              msg.rawLogId = rawLogId;
+              await this.forwarder.enqueueAndTrySend(msg);
+            }
           }
           return outcome.ack;
         }
@@ -298,9 +305,16 @@ export class LisBridgeApp {
             this.store.logRaw(inst.id, 'OUT', 'HL7-ORR', orrReply);
             return orrReply;
           }
-          if (outcome.kind === 'result' && outcome.result) {
-            outcome.result.rawLogId = rawLogId;
-            await this.forwarder.enqueueAndTrySend(outcome.result);
+          if (outcome.kind === 'result') {
+            const list = outcome.results && outcome.results.length > 0
+              ? outcome.results
+              : outcome.result
+              ? [outcome.result]
+              : [];
+            for (const msg of list) {
+              msg.rawLogId = rawLogId;
+              await this.forwarder.enqueueAndTrySend(msg);
+            }
           }
           return;
         }

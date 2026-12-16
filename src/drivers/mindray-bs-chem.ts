@@ -26,6 +26,7 @@ import type {
 export interface MindrayBsChemHl7Outcome {
   kind: 'result' | 'calibration' | 'query' | 'ack' | 'ignored';
   result?: NormalizedLabMessage;
+  results?: NormalizedLabMessage[];
   ack?: string;
   querySampleId?: string;
   queryStartTime?: string;
@@ -275,42 +276,86 @@ export function parseMindrayBsChemHl7Message(
   if (hl7.sendingFacility) deviceMetadata.sendingFacility = hl7.sendingFacility;
   if (obr?.fields[4]) deviceMetadata.universalServiceId = obr.fields[4];
 
-  // MSH-16 === '2' -> QC result (MSH + OBR only; OBR-2=testNo, OBR-3=testName, OBR-13=controlName, OBR-14=lotNo, OBR-17=level, OBR-20=qcResult)
+  // MSH-16 === '2' -> QC result (MSH + OBR only; OBR-2=testNo, OBR-3=testName, OBR-13=controlNames,
+  // OBR-14=lotNos, OBR-15=expDates, OBR-17=levels, OBR-18=means, OBR-19=sds, OBR-20=qcResults).
+  // Mindray BS-240 may pack multiple control levels (e.g. CCM Lv1^CCM Lv2) in one OBR separated by '^'.
+  // Emit one NormalizedLabMessage per control so each level/lot is evaluated separately for Westgard & Levey-Jennings.
   if (msh16 === '2') {
     const testNo = (obr?.fields[2] ?? '').trim();
     const testName = (obr?.fields[3] ?? '').trim();
-    const controlNames = (obr?.fields[13] ?? 'QC').trim();
-    const lotNos = (obr?.fields[14] ?? '').trim();
-    const levels = (obr?.fields[17] ?? '').trim();
-    if (lotNos) deviceMetadata.qcLot = lotNos.split('^')[0]?.trim() || lotNos;
-    if (levels) deviceMetadata.qcLevel = levels.split('^')[0]?.trim() || levels;
-    const qcVals = (obr?.fields[20] ?? '').split('^').map((v) => v.trim()).filter(Boolean);
+    const controlNames = (obr?.fields[13] ?? 'QC').split('^').map((s) => s.trim());
+    const lotNos = (obr?.fields[14] ?? '').split('^').map((s) => s.trim());
+    const expDates = (obr?.fields[15] ?? '').split('^').map((s) => s.trim());
+    const levels = (obr?.fields[17] ?? '').split('^').map((s) => s.trim());
+    const means = (obr?.fields[18] ?? '').split('^').map((s) => s.trim());
+    const sds = (obr?.fields[19] ?? '').split('^').map((s) => s.trim());
+    const qcVals = (obr?.fields[20] ?? '').split('^').map((v) => v.trim());
     const mapped = lookupChemistryMapping(mappings, testName, testNo);
-    const items: NormalizedResultItem[] = qcVals.map((val, idx) => ({
-      rawCode: testName || testNo || `QC-${idx + 1}`,
-      lisCode: mapped?.entry.lisCode ?? (testName || testNo || 'QC').toUpperCase(),
-      name: mapped?.entry.name ?? (testName || `QC ${testNo}`),
-      value: cleanNumericTrailingZeros(val),
-      valueType: Number.isFinite(Number(val)) ? 'numeric' : 'qualitative',
-      completedAt: (obr?.fields[7] ?? '').trim() || undefined,
-      unmapped: !mapped,
-    }));
+    const completedAt = (obr?.fields[7] ?? '').trim() || undefined;
 
-    return {
-      kind: 'result',
-      ack,
-      result: {
+    const qcMessages: NormalizedLabMessage[] = [];
+    for (let idx = 0; idx < qcVals.length; idx++) {
+      const rawVal = qcVals[idx];
+      if (!rawVal) continue;
+      const ctrlName = controlNames[idx] || controlNames[0] || `QC${idx + 1}`;
+      const lot = lotNos[idx] || lotNos[0] || '';
+      const exp = expDates[idx] || expDates[0] || '';
+      const lvl = levels[idx] || levels[0] || '';
+      const mean = means[idx] || '';
+      const sd = sds[idx] || '';
+
+      const converted = applyMappingConversion(rawVal, mapped?.entry.targetUnit ?? '', mapped?.entry);
+      const cleanedVal = cleanNumericTrailingZeros(converted.value);
+      const perCtrlMeta: Record<string, string> = { ...deviceMetadata };
+      if (ctrlName) perCtrlMeta.qcControlName = ctrlName;
+      if (lot) perCtrlMeta.qcLot = lot;
+      if (exp) perCtrlMeta.qcExpDate = exp;
+      // Prefer explicit Lv1/Lv2/Lv3 in controlName (e.g. "CCM Lv2") over raw OBR-17 ("H") when present
+      if (/\b(?:LV|LEVEL)\s*[123]\b/i.test(ctrlName)) {
+        perCtrlMeta.qcLevel = ctrlName;
+      } else if (lvl) {
+        perCtrlMeta.qcLevel = lvl;
+      }
+      if (mean) perCtrlMeta.qcTargetMean = cleanNumericTrailingZeros(mean);
+      if (sd) perCtrlMeta.qcTargetSd = cleanNumericTrailingZeros(sd);
+
+      const item: NormalizedResultItem = {
+        rawCode: testName || testNo || `QC-${idx + 1}`,
+        lisCode: mapped?.entry.lisCode ?? (testName || testNo || 'QC').toUpperCase(),
+        lisCodeAliases: mapped?.entry.lisCodeAliases,
+        name: mapped?.entry.name ?? (testName || `QC ${testNo}`),
+        loinc: mapped?.entry.loinc,
+        value: cleanedVal,
+        unit: converted.unit || mapped?.entry.targetUnit || undefined,
+        valueType: Number.isFinite(Number(cleanedVal.replace(',', '.'))) ? 'numeric' : 'qualitative',
+        completedAt,
+        unmapped: !mapped,
+      };
+
+      const sampleLabel = lot && !ctrlName.includes(lot) ? `QC-${ctrlName} ${lot}` : `QC-${ctrlName}`;
+      qcMessages.push({
         instrumentId: inst.id,
         instrumentName: inst.name,
         driver: inst.driver,
         protocol: 'HL7-MLLP',
         receivedAt: new Date().toISOString(),
-        sampleId: `QC-${controlNames.split('^')[0] || testName || 'CHEM'}`,
+        sampleId: sampleLabel,
         isQc: true,
-        items,
-        comments: [`Mindray BS QC (${controlNames})`],
-        deviceMetadata,
-      },
+        items: [item],
+        comments: [`Mindray BS QC (${ctrlName}${lot ? ` Lot ${lot}` : ''})`],
+        deviceMetadata: perCtrlMeta,
+      });
+    }
+
+    if (qcMessages.length === 0) {
+      return { kind: 'ignored', ack };
+    }
+
+    return {
+      kind: 'result',
+      ack,
+      result: qcMessages[0],
+      results: qcMessages,
     };
   }
 
