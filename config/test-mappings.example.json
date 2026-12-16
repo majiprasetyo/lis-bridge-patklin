@@ -203,6 +203,9 @@
   },
   "mindray-bs-chem": {
     "GLU": { "lisCode": "GDS", "lisCodeAliases": ["GDP", "G2PP"], "name": "Glukosa", "loinc": "2345-7", "targetUnit": "mg/dL" },
+    "GLU-G": { "lisCode": "GDS", "lisCodeAliases": ["GDP", "G2PP"], "name": "Glukosa", "loinc": "2345-7", "targetUnit": "mg/dL" },
+    "GLU-HK": { "lisCode": "GDS", "lisCodeAliases": ["GDP", "G2PP"], "name": "Glukosa", "loinc": "2345-7", "targetUnit": "mg/dL" },
+    "GLU-O": { "lisCode": "GDS", "lisCodeAliases": ["GDP", "G2PP"], "name": "Glukosa", "loinc": "2345-7", "targetUnit": "mg/dL" },
     "GDP": { "lisCode": "GDP", "name": "Glukosa Puasa", "loinc": "1558-6", "targetUnit": "mg/dL" },
     "GDS": { "lisCode": "GDS", "name": "Glukosa Sewaktu", "loinc": "2345-7", "targetUnit": "mg/dL" },
     "G2PP": { "lisCode": "G2PP", "name": "Glukosa 2 Jam PP", "loinc": "1521-4", "targetUnit": "mg/dL" },
@@ -220,6 +223,8 @@
     "UREUM": { "lisCode": "UREUM", "name": "Ureum", "loinc": "22664-7", "targetUnit": "mg/dL" },
     "BUN": { "lisCode": "UREUM", "name": "Ureum / BUN", "loinc": "3094-0", "targetUnit": "mg/dL" },
     "CREA": { "lisCode": "KREA", "name": "Kreatinin", "loinc": "2160-0", "targetUnit": "mg/dL" },
+    "CREA-S": { "lisCode": "KREA", "name": "Kreatinin", "loinc": "2160-0", "targetUnit": "mg/dL" },
+    "CREA-E": { "lisCode": "KREA", "name": "Kreatinin", "loinc": "2160-0", "targetUnit": "mg/dL" },
     "CRE": { "lisCode": "KREA", "name": "Kreatinin", "loinc": "2160-0", "targetUnit": "mg/dL" },
     "CRE2": { "lisCode": "KREA", "name": "Kreatinin", "loinc": "2160-0", "targetUnit": "mg/dL" },
     "UA": { "lisCode": "AU", "name": "Asam Urat", "loinc": "3084-1", "targetUnit": "mg/dL" },

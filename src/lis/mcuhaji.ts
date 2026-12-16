@@ -114,14 +114,16 @@ const CODE_TO_MCUHAJI_KODES: Record<string, string[]> = {
   'MONO%': ['HEM-011'],
   'MON%': ['HEM-011'],
 
-  // Kimia Klinik (DiaSys respons 910)
+  // Kimia Klinik (DiaSys respons 910 & Mindray BS-240)
   GDP: ['KIM-001'],
   GDS: ['KIM-001', 'KIM-002'],
   GLU: ['KIM-001', 'KIM-002'],
+  'GLU-G': ['KIM-001', 'KIM-002'],
   G2PP: ['KIM-002'],
   HBA1C: ['KIM-003'],
   CHOL: ['KIM-004'],
   CHO: ['KIM-004'],
+  TC: ['KIM-004'],
   TG: ['KIM-005'],
   TRI: ['KIM-005'],
   TRIG: ['KIM-005'],
@@ -131,6 +133,7 @@ const CODE_TO_MCUHAJI_KODES: Record<string, string[]> = {
   KREA: ['KIM-007'],
   CRE: ['KIM-007'],
   CREA: ['KIM-007'],
+  'CREA-S': ['KIM-007'],
   SGOT: ['KIM-008'],
   AST: ['KIM-008'],
   SGPT: ['KIM-009'],
