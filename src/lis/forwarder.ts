@@ -49,6 +49,8 @@ interface Base44Order {
   tgl_lahir?: string;
   jenis_kelamin?: 'L' | 'P';
   prioritas?: 'rutin' | 'cito';
+  tgl_order?: string;
+  created_date?: string;
   status: string;
 }
 
@@ -792,6 +794,166 @@ export class LisForwarder {
     } catch {
       return null;
     }
+  }
+
+  private parseHl7DateToIso(hl7Date?: string): string {
+    const cleaned = (hl7Date ?? '').replace(/\D/g, '');
+    if (cleaned.length >= 8) {
+      return `${cleaned.slice(0, 4)}-${cleaned.slice(4, 6)}-${cleaned.slice(6, 8)}`;
+    }
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  }
+
+  private async lookupGeneralLisOrdersInRange(
+    startDateIso: string,
+    endDateIso: string,
+    driver: DriverType
+  ): Promise<LisOrderInfo[]> {
+    try {
+      const target = this.getGeneralLisTarget();
+      if (!target.apiBaseUrl) return [];
+      const query = startDateIso === endDateIso ? { tgl_order: startDateIso } : {};
+      const ordRes = await this.fetchJson(
+        this.base44Url('Order', undefined, query, target.apiBaseUrl, 100),
+        { method: 'GET' },
+        target.apiKey
+      );
+      const orders = extractList<Base44Order>(ordRes.json).filter((o) => {
+        if (o.status === 'batal' || o.status === 'diserahkan') return false;
+        const dt = (o.tgl_order ?? o.created_date ?? '').slice(0, 10);
+        if (dt && (dt < startDateIso || dt > endDateIso)) return false;
+        return Boolean(o.id && o.no_lab);
+      });
+
+      const isChemistryDriver = driver === 'diasys-r910' || driver === 'mindray-bs-chem';
+      const results: LisOrderInfo[] = [];
+
+      for (let i = 0; i < orders.length; i += 5) {
+        const batch = orders.slice(i, i + 5);
+        const batchRes = await Promise.all(
+          batch.map(async (order) => {
+            try {
+              const [oiRes, spRes] = await Promise.all([
+                this.fetchJson(
+                  this.base44Url('OrderItem', undefined, { order_id: order.id }, target.apiBaseUrl, 100),
+                  { method: 'GET' },
+                  target.apiKey
+                ),
+                this.fetchJson(
+                  this.base44Url('Specimen', undefined, { order_id: order.id }, target.apiBaseUrl, 20),
+                  { method: 'GET' },
+                  target.apiKey
+                ),
+              ]);
+              const orderItems = extractList<Base44OrderItem>(oiRes.json);
+              const pendingItems = orderItems.filter((oi) => !oi.status || oi.status === 'menunggu');
+              const instrumentTests = this.mapLisCodesToInstrumentTests(
+                driver,
+                pendingItems.map((oi) => oi.test_kode)
+              );
+              if (instrumentTests.length === 0 && isChemistryDriver) return null;
+
+              const specimens = extractList<Base44Specimen>(spRes.json);
+              const preferredSpec =
+                specimens.find((s) => /serum|kimia|srm|sst/i.test(`${s.jenis_spesimen ?? ''} ${s.barcode ?? ''}`)) ??
+                specimens[0];
+              const barcode = preferredSpec?.barcode || order.no_lab;
+
+              const nameParts = (order.nama_pasien ?? '').trim().split(/\s+/);
+              const lastName = nameParts.length > 1 ? nameParts[nameParts.length - 1] : nameParts[0] ?? '';
+              const firstName = nameParts.length > 1 ? nameParts.slice(0, -1).join(' ') : '';
+
+              return {
+                sampleId: barcode,
+                patientId: order.patient_id,
+                patientLastName: lastName,
+                patientFirstName: firstName,
+                patientDob: order.tgl_lahir ? order.tgl_lahir.replace(/-/g, '') : undefined,
+                patientGender: order.jenis_kelamin === 'L' ? 'M' : order.jenis_kelamin === 'P' ? 'F' : 'U',
+                sampleType: mapSpecimenToR910Code(preferredSpec?.jenis_spesimen ?? pendingItems[0]?.jenis_spesimen),
+                priority: order.prioritas === 'cito' ? 'S' : 'R',
+                tests: instrumentTests,
+              } satisfies LisOrderInfo;
+            } catch {
+              return null;
+            }
+          })
+        );
+        for (const r of batchRes) {
+          if (r) results.push(r);
+        }
+      }
+
+      return results;
+    } catch {
+      return [];
+    }
+  }
+
+  private async lookupMcuHajiOrdersInRange(
+    startDateIso: string,
+    endDateIso: string,
+    driver: DriverType
+  ): Promise<LisOrderInfo[]> {
+    try {
+      if (!this.cfg.base44ApiBaseUrl) return [];
+      const mcuOrders = await this.mcuHaji.lookupPendingOrdersInRange(
+        this.cfg,
+        startDateIso,
+        endDateIso,
+        (url, init) => this.fetchJson(url, init, this.cfg.apiKey)
+      );
+      const isChemistryDriver = driver === 'diasys-r910' || driver === 'mindray-bs-chem';
+      const out: LisOrderInfo[] = [];
+      for (const m of mcuOrders) {
+        const instrumentTests = this.mapLisCodesToInstrumentTests(driver, m.lisTestCodes);
+        if (instrumentTests.length === 0 && isChemistryDriver) continue;
+        out.push({
+          sampleId: m.sampleId,
+          patientId: m.patientId,
+          patientFirstName: m.patientFirstName,
+          patientLastName: m.patientLastName,
+          patientDob: m.patientDob,
+          patientGender: m.patientGender,
+          sampleType: m.sampleType,
+          priority: m.priority ?? 'R',
+          tests: instrumentTests,
+        });
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Lists pending orders in a date/time range from LIS Umum and/or MCU Haji
+   * (used for Mindray BS-240 Group Download `QRY^Q02` by test time).
+   */
+  async lookupPendingOrdersInRange(
+    startTimeHl7: string | undefined,
+    endTimeHl7: string | undefined,
+    driver: DriverType = 'mindray-bs-chem'
+  ): Promise<LisOrderInfo[]> {
+    const startIso = this.parseHl7DateToIso(startTimeHl7);
+    const endIso = endTimeHl7 ? this.parseHl7DateToIso(endTimeHl7) : startIso;
+    const [fromIso, toIso] = startIso <= endIso ? [startIso, endIso] : [endIso, startIso];
+
+    if (this.cfg.mode === 'dual') {
+      const [genOrders, mcuOrders] = await Promise.all([
+        this.lookupGeneralLisOrdersInRange(fromIso, toIso, driver),
+        this.lookupMcuHajiOrdersInRange(fromIso, toIso, driver),
+      ]);
+      return [...genOrders, ...mcuOrders];
+    }
+    if (this.cfg.mode === 'base44') {
+      return this.lookupGeneralLisOrdersInRange(fromIso, toIso, driver);
+    }
+    if (this.cfg.mode === 'mcuhaji') {
+      return this.lookupMcuHajiOrdersInRange(fromIso, toIso, driver);
+    }
+    return [];
   }
 
   async enqueueAndTrySend(msg: NormalizedLabMessage): Promise<{ resultId: number; outboxId: number }> {

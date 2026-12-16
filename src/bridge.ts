@@ -9,6 +9,7 @@ import {
 } from './drivers/mindray-bc20s-30s.ts';
 import {
   buildMindrayBsChemAstmOrderResponse,
+  buildMindrayBsChemGroupQueryResponses,
   buildMindrayBsChemQueryResponses,
   parseMindrayBsChemAstmMessage,
   parseMindrayBsChemHl7Message,
@@ -42,6 +43,7 @@ export class LisBridgeApp {
   public readonly forwarder: LisForwarder;
   private engines = new Map<string, ManagedEngine>();
   private statuses = new Map<string, InstrumentRuntimeStatus>();
+  private pendingBsGroupDsrs = new Map<string, string[]>();
 
   constructor(config: AppConfig, mappings: TestMappingsConfig, dbPath: string) {
     this.config = config;
@@ -240,9 +242,39 @@ export class LisBridgeApp {
         if (inst.driver === 'mindray-bs-chem') {
           const outcome = parseMindrayBsChemHl7Message(hl7, inst, this.mappings);
           if (outcome.kind === 'ack') {
+            const queue = this.pendingBsGroupDsrs.get(inst.id);
+            if (queue && queue.length > 0) {
+              const nextDsr = queue.shift()!;
+              if (queue.length === 0) {
+                this.pendingBsGroupDsrs.delete(inst.id);
+              }
+              this.store.logRaw(inst.id, 'OUT', 'HL7-DSR', nextDsr);
+              return nextDsr;
+            }
             return null;
           }
           if (outcome.kind === 'query') {
+            this.pendingBsGroupDsrs.delete(inst.id);
+            if (outcome.isGroupQuery) {
+              const orders = await this.forwarder.lookupPendingOrdersInRange(
+                outcome.queryStartTime,
+                outcome.queryEndTime,
+                inst.driver
+              );
+              const { qck, dsrs } = buildMindrayBsChemGroupQueryResponses(hl7, orders);
+              if (dsrs.length === 0) {
+                this.store.logRaw(inst.id, 'OUT', 'HL7-DSR', qck);
+                return [qck];
+              }
+              if (dsrs.length > 1) {
+                this.pendingBsGroupDsrs.set(inst.id, dsrs.slice(1));
+              }
+              const firstBatch = [qck, dsrs[0]];
+              for (const r of firstBatch) {
+                this.store.logRaw(inst.id, 'OUT', 'HL7-DSR', r);
+              }
+              return firstBatch;
+            }
             const sid = outcome.querySampleId ?? '';
             const order = sid ? await this.forwarder.lookupOrderForSample(sid, inst.driver) : null;
             const replies = buildMindrayBsChemQueryResponses(hl7, order, sid);

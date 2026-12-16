@@ -28,6 +28,8 @@ export interface MindrayBsChemHl7Outcome {
   result?: NormalizedLabMessage;
   ack?: string;
   querySampleId?: string;
+  queryStartTime?: string;
+  queryEndTime?: string;
   isGroupQuery?: boolean;
 }
 
@@ -230,7 +232,7 @@ export function parseMindrayBsChemHl7Message(
     return { kind: 'ack' };
   }
 
-  // Host Query: QRY^Q02 (Single barcode in QRD-8, single Sample ID in QRF-4/QRF-5, or group query)
+  // Host Query: QRY^Q02 (Single barcode in QRD-8, single Sample ID in QRF-4/QRF-5, or group query by QRF-2/QRF-3 time range)
   if (msgType.startsWith('QRY')) {
     const qrd = hl7.segments.find((s) => s.name === 'QRD');
     const qrf = hl7.segments.find((s) => s.name === 'QRF');
@@ -245,6 +247,8 @@ export function parseMindrayBsChemHl7Message(
     return {
       kind: 'query',
       querySampleId: queryId || undefined,
+      queryStartTime: (qrf?.fields[2] ?? '').trim() || undefined,
+      queryEndTime: (qrf?.fields[3] ?? '').trim() || undefined,
       isGroupQuery: !queryId,
     };
   }
@@ -441,27 +445,12 @@ function allocateBsSampleId(barcode: string, ts: string): number {
   return allocated;
 }
 
-/**
- * Builds QCK^Q02 (+ DSR^Q03 when order found) in response to Mindray BS Chemistry QRY^Q02
- * (P/N 046-000977-00(4.0), pp. 29–42 & P/N 046-000978-00(3.0), pp. 29–30, 36–41).
- */
-export function buildMindrayBsChemQueryResponses(
-  incoming: ParsedHl7Message,
-  order: LisOrderInfo | null,
-  queriedSampleId: string
-): string[] {
-  const ts = nowHl7Timestamp();
+function buildQckQ02(incoming: ParsedHl7Message, ts: string, qakStatus: 'OK' | 'NF'): string {
   const receivingApp = incoming.sendingApp || 'Company';
   const receivingFacility = incoming.sendingFacility || 'Product';
   const charSet = incoming.characterSet || 'ASCII';
   const ctrlId = incoming.messageControlId || '1';
-  const qrd = incoming.segments.find((s) => s.name === 'QRD');
-  const qrf = incoming.segments.find((s) => s.name === 'QRF');
 
-  const uniqueTests = order
-    ? Array.from(new Set(order.tests.map((t) => t.trim()).filter(Boolean)))
-    : [];
-  const qakStatus = order && uniqueTests.length > 0 ? 'OK' : 'NF';
   const qckMsh = [
     'MSH',
     incoming.encodingChars || '^~\\&',
@@ -486,16 +475,29 @@ export function buildMindrayBsChemQueryResponses(
     '',
   ].join('|');
 
-  const qck = [
+  return [
     qckMsh,
     `MSA|AA|${ctrlId}|Message accepted|||0|`,
     'ERR|0|',
     `QAK|SR|${qakStatus}|`,
   ].join('\r') + '\r';
+}
 
-  if (!order || uniqueTests.length === 0) {
-    return [qck];
-  }
+function buildSingleDsrQ03(
+  incoming: ParsedHl7Message,
+  order: LisOrderInfo,
+  queriedSampleId: string,
+  ts: string,
+  dscPointer: string
+): string {
+  const receivingApp = incoming.sendingApp || 'Company';
+  const receivingFacility = incoming.sendingFacility || 'Product';
+  const charSet = incoming.characterSet || 'ASCII';
+  const ctrlId = incoming.messageControlId || '1';
+  const qrd = incoming.segments.find((s) => s.name === 'QRD');
+  const qrf = incoming.segments.find((s) => s.name === 'QRF');
+
+  const uniqueTests = Array.from(new Set(order.tests.map((t) => t.trim()).filter(Boolean)));
 
   // Per Mindray BS-series v4.0 spec (Section 1.3.2): MSH-15 is empty for QRY^Q02 query responses
   // ('P' is only used when LIS pushes unsolicited orders without a QRY^Q02).
@@ -564,7 +566,7 @@ export function buildMindrayBsChemQueryResponses(
     dspLines.push(`DSP|${29 + idx}||${testCode}^^^|||`);
   });
 
-  const dsr = [
+  return [
     dsrMsh,
     `MSA|AA|${ctrlId}|Message accepted|||0|`,
     'ERR|0|',
@@ -572,10 +574,54 @@ export function buildMindrayBsChemQueryResponses(
     qrdLine,
     qrfLine,
     ...dspLines,
-    'DSC||',
+    `DSC|${dscPointer}|`,
   ].join('\r') + '\r';
+}
 
+/**
+ * Builds QCK^Q02 (+ DSR^Q03 when order found) in response to Mindray BS Chemistry single-sample QRY^Q02
+ * (P/N 046-000977-00(4.0), pp. 29–42 & P/N 046-000978-00(3.0), pp. 29–30, 36–41).
+ */
+export function buildMindrayBsChemQueryResponses(
+  incoming: ParsedHl7Message,
+  order: LisOrderInfo | null,
+  queriedSampleId: string
+): string[] {
+  const ts = nowHl7Timestamp();
+  const uniqueTests = order
+    ? Array.from(new Set(order.tests.map((t) => t.trim()).filter(Boolean)))
+    : [];
+  const qck = buildQckQ02(incoming, ts, order && uniqueTests.length > 0 ? 'OK' : 'NF');
+  if (!order || uniqueTests.length === 0) {
+    return [qck];
+  }
+  const dsr = buildSingleDsrQ03(incoming, order, queriedSampleId, ts, '');
   return [qck, dsr];
+}
+
+/**
+ * Builds QCK^Q02 + sequenced DSR^Q03 messages for Mindray BS Chemistry group download (by time range).
+ * Per Mindray BS-series v4.0 spec (Section 1.3.2, pp. 42–46):
+ * - Intermediate DSR messages carry DSC|1|, DSC|2|, ...
+ * - The final DSR message carries DSC|| (empty) to signal end of batch.
+ * - Analyzer sends ACK^Q03 after each DSR^Q03 before receiving the next one.
+ */
+export function buildMindrayBsChemGroupQueryResponses(
+  incoming: ParsedHl7Message,
+  orders: LisOrderInfo[]
+): { qck: string; dsrs: string[] } {
+  const ts = nowHl7Timestamp();
+  const validOrders = orders.filter((o) => o.tests.some((t) => t.trim().length > 0));
+  if (validOrders.length === 0) {
+    return { qck: buildQckQ02(incoming, ts, 'NF'), dsrs: [] };
+  }
+  const qck = buildQckQ02(incoming, ts, 'OK');
+  const dsrs = validOrders.map((order, idx) => {
+    const isLast = idx === validOrders.length - 1;
+    const dscPointer = isLast ? '' : String(idx + 1);
+    return buildSingleDsrQ03(incoming, order, order.sampleId, ts, dscPointer);
+  });
+  return { qck, dsrs };
 }
 
 /**

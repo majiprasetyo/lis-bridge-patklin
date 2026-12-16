@@ -8,6 +8,7 @@ import test from 'node:test';
 import { BridgeStore } from '../src/db/store.ts';
 import {
   buildMindrayBsChemAstmOrderResponse,
+  buildMindrayBsChemGroupQueryResponses,
   buildMindrayBsChemQueryResponses,
   parseMindrayBsChemAstmMessage,
   parseMindrayBsChemHl7Message,
@@ -482,4 +483,33 @@ test('Mindray BS-240 Dual Bidirectional Worklist routes LK-* to LIS Umum and MCU
     fs.rmSync(tmpDir, { recursive: true, force: true });
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test('Mindray BS-240 Group Download by time range (QRF-2..QRF-3) emits QCK^Q02 + sequenced DSR^Q03 with DSC|1|..DSC||', () => {
+  const groupQryRaw = [
+    'MSH|^~\\&|||||20261216120749||QRY^Q02|1|P|2.3.1||||||ASCII|||',
+    'QRD|20261216120749|R|D|1|||RD||OTH|||T|',
+    'QRF||20261216000000|20261216120725|||RCT|COR|ALL||',
+  ].join('\r');
+  const parsed = parseHl7Message(groupQryRaw);
+  const outcome = parseMindrayBsChemHl7Message(parsed, INST, MAPPINGS);
+  assert.equal(outcome.kind, 'query');
+  assert.equal(outcome.isGroupQuery, true);
+  assert.equal(outcome.queryStartTime, '20261216000000');
+  assert.equal(outcome.queryEndTime, '20261216120725');
+
+  const empty = buildMindrayBsChemGroupQueryResponses(parsed, []);
+  assert.ok(empty.qck.includes('QAK|SR|NF|'));
+  assert.equal(empty.dsrs.length, 0);
+
+  const batch = buildMindrayBsChemGroupQueryResponses(parsed, [
+    { sampleId: 'LK-261216-0005-SRM', patientFirstName: 'BUDI', patientLastName: 'SANTOSO', tests: ['1', '6'] },
+    { sampleId: 'MCU-1448-1612-007', patientLastName: 'KARYA', tests: ['1'] },
+  ]);
+  assert.ok(batch.qck.includes('QAK|SR|OK|'));
+  assert.equal(batch.dsrs.length, 2);
+  assert.ok(batch.dsrs[0].includes('DSP|21||LK-261216-0005-SRM|||'));
+  assert.ok(batch.dsrs[0].includes('DSC|1|'), 'Non-final DSR in group must carry continuation pointer DSC|1|');
+  assert.ok(batch.dsrs[1].includes('DSP|21||MCU-1448-1612-007|||'));
+  assert.ok(batch.dsrs[1].includes('DSC||'), 'Final DSR in group must carry empty DSC||');
 });

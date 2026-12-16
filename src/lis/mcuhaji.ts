@@ -1075,4 +1075,88 @@ export class McuHajiAdapter {
       lisTestCodes,
     };
   }
+
+  /**
+   * Lists pending orders from MCU Haji Base44 within a registration date range (YYYY-MM-DD),
+   * used for Mindray BS-240 group download (`QRY^Q02` by test time).
+   */
+  async lookupPendingOrdersInRange(
+    cfg: LisConfig,
+    startDateIso: string,
+    endDateIso: string,
+    fetchJson: McuHajiFetchFn
+  ): Promise<McuHajiOrderLookupResult[]> {
+    const baseUrl = cfg.base44ApiBaseUrl;
+    if (!baseUrl) return [];
+
+    const query = startDateIso === endDateIso ? { tanggal_registrasi: startDateIso } : {};
+    const [pRes, allJemaah] = await Promise.all([
+      fetchJson(buildEntityUrl(baseUrl, 'PendaftaranMCU', undefined, query, 100), { method: 'GET' }),
+      this.getAllJemaah(baseUrl, fetchJson),
+    ]);
+
+    const pends = extractList<McuHajiPendaftaran>(pRes.json).filter((p) => {
+      const st = (p.status ?? '').trim().toLowerCase();
+      if (st === 'selesai' || st === 'batal') return false;
+      const dt = (p.tanggal_registrasi ?? '').slice(0, 10);
+      if (dt && (dt < startDateIso || dt > endDateIso)) return false;
+      return Boolean(p.nomor_registrasi);
+    });
+
+    const jemaahById = new Map(allJemaah.map((j) => [j.id, j]));
+    const results: McuHajiOrderLookupResult[] = [];
+
+    // Fetch MCUPemeriksaanItem in bounded concurrent batches of 5 for fast response (< 2s)
+    for (let i = 0; i < pends.length; i += 5) {
+      const batch = pends.slice(i, i + 5);
+      const batchItems = await Promise.all(
+        batch.map(async (pendaftaran) => {
+          try {
+            const itemsRes = await fetchJson(
+              buildEntityUrl(baseUrl, 'MCUPemeriksaanItem', undefined, { pendaftaran_id: pendaftaran.id }, 200),
+              { method: 'GET' }
+            );
+            const mcuItems = extractList<McuHajiPemeriksaanItem>(itemsRes.json);
+            const pendingItems = mcuItems.filter((mi) => ITEM_UPDATABLE_STATUSES.has((mi.status ?? '').trim()));
+            const lisTestCodes: string[] = [];
+            const seen = new Set<string>();
+            for (const mi of pendingItems) {
+              const lisCode = mapMcuItemToLisCode(mi);
+              if (lisCode && !seen.has(lisCode)) {
+                seen.add(lisCode);
+                lisTestCodes.push(lisCode);
+              }
+            }
+            if (lisTestCodes.length === 0) return null;
+
+            const jemaah = pendaftaran.jemaah_id ? jemaahById.get(pendaftaran.jemaah_id) : undefined;
+            const fullName = (jemaah?.nama_jemaah ?? '').trim();
+            const nameParts = fullName ? fullName.split(/\s+/) : [];
+            const lastName = nameParts.length > 1 ? nameParts[nameParts.length - 1] : nameParts[0] ?? '';
+            const firstName = nameParts.length > 1 ? nameParts.slice(0, -1).join(' ') : '';
+            const genderRaw = jemaah?.jenis_kelamin;
+
+            return {
+              sampleId: pendaftaran.nomor_registrasi,
+              patientId: pendaftaran.nomor_registrasi || pendaftaran.jemaah_id,
+              patientFirstName: firstName,
+              patientLastName: lastName,
+              patientDob: jemaah?.tanggal_lahir ? jemaah.tanggal_lahir.replace(/\D/g, '').slice(0, 8) : undefined,
+              patientGender: genderRaw === 'L' ? 'M' : genderRaw === 'P' ? 'F' : 'U',
+              sampleType: 'S',
+              priority: 'R',
+              lisTestCodes,
+            } satisfies McuHajiOrderLookupResult;
+          } catch {
+            return null;
+          }
+        })
+      );
+      for (const item of batchItems) {
+        if (item) results.push(item);
+      }
+    }
+
+    return results;
+  }
 }
