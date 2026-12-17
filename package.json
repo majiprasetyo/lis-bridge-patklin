@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node src/index.ts",
     "dev": "node --watch src/index.ts",
-    "test": "node --test tests/unit.test.ts tests/e2e.test.ts tests/base44.e2e.test.ts tests/mcuhaji.test.ts tests/hematology-export.test.ts",
+    "test": "node --test tests/unit.test.ts tests/e2e.test.ts tests/base44.e2e.test.ts tests/mcuhaji.test.ts tests/hematology-export.test.ts tests/qc-forwarder.test.ts",
     "test:unit": "node --test tests/unit.test.ts",
     "test:e2e": "node --test tests/e2e.test.ts tests/base44.e2e.test.ts",
     "sim:xn330": "node simulators/sim-sysmex-xn330.ts",

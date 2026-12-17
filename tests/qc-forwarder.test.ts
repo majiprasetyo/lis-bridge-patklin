@@ -11,6 +11,8 @@ import {
   type GeneralLisQcRun,
   evaluateWestgard,
   matchQcMaterial,
+  matchQcMaterialDetailed,
+  normalizeLot,
   normalizeQcLevel,
 } from '../src/lis/qc-forwarder.ts';
 import type { LisConfig, NormalizedLabMessage } from '../src/types.ts';
@@ -363,4 +365,163 @@ test('Auto-QC splits Mindray BS-240 2-level CCM Lv1/Lv2 packed OBR into Level 1 
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
   }
+});
+
+const BS_INST = {
+  id: 'mindray-bs-chem-1',
+  name: 'Mindray BS-240',
+  driver: 'mindray-bs-chem' as const,
+  enabled: true,
+  transport: 'tcp-server' as const,
+  host: '0.0.0.0',
+  port: 5250,
+};
+const BS_RAW_QC_UA = [
+  'MSH|^~\\&|||||20261217090400||ORU^R01|1|P|2.3.1||||2||ASCII|||',
+  'OBR|1|9|UA|^|||20261217090000||||2|1^2|CCM Lv1^CCM Lv2|059326005^059426007|20270601^20270601||L^H|5.200000^10.100000|0.400000^0.700000|5.400000^10.500000||||||||||||||||||||||||||||',
+].join('\r');
+const BS_MAP = {
+  'mindray-bs-chem': { UA: { lisCode: 'AU', channelNo: '9', name: 'Asam Urat', targetUnit: 'mg/dL', decimals: 2 } },
+};
+
+async function runBsQcAgainst(
+  materials: GeneralLisQcMaterial[],
+  extraCfg: Partial<LisConfig> = {}
+): Promise<{ runs: GeneralLisQcRun[]; createdMaterials: GeneralLisQcMaterial[]; errors: string[] }> {
+  const runs: GeneralLisQcRun[] = [];
+  const createdMaterials: GeneralLisQcMaterial[] = [];
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    let body: Record<string, unknown> = {};
+    if (req.method === 'POST' || req.method === 'PUT') {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    }
+    res.setHeader('content-type', 'application/json');
+    if (req.method === 'GET' && url.pathname === '/api/entities/QcMaterial') {
+      return res.end(JSON.stringify([...materials, ...createdMaterials]));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/entities/QcMaterial') {
+      const row = { ...(body as unknown as GeneralLisQcMaterial), id: `qm-new-${createdMaterials.length + 1}` };
+      createdMaterials.push(row);
+      return res.end(JSON.stringify(row));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/QcRun') {
+      return res.end(JSON.stringify(runs));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/entities/QcRun') {
+      const row = { ...(body as unknown as GeneralLisQcRun), id: `qr-${runs.length + 1}` };
+      runs.push(row);
+      return res.end(JSON.stringify(row));
+    }
+    res.end('[]');
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const port = (server.address() as { port: number }).port;
+  const errors: string[] = [];
+  try {
+    const store = new BridgeStore(':memory:');
+    const forwarder = new LisForwarder(
+      {
+        mode: 'base44',
+        base44ApiBaseUrl: `http://127.0.0.1:${port}/api/entities`,
+        apiKey: 'k',
+        resultEndpointUrl: '',
+        orderQueryEndpointUrl: '',
+        timeoutMs: 3000,
+        retryIntervalMs: 5000,
+        maxRetries: 2,
+        forwardQcResults: true,
+        ...extraCfg,
+      },
+      store
+    );
+    const parsed = parseMindrayBsChemHl7Message(parseHl7Message(BS_RAW_QC_UA), BS_INST, BS_MAP);
+    for (const msg of parsed.results!) {
+      store.saveLabResult(msg, true);
+    }
+    await forwarder.flushOnce();
+    for (const row of store.listResults(50)) {
+      if (row.last_error) errors.push(row.last_error);
+    }
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+  return { runs, createdMaterials, errors };
+}
+
+test('normalizeLot ignores case, separators and leading zeros', () => {
+  assert.equal(normalizeLot('059326005'), '59326005');
+  assert.equal(normalizeLot(' 0593-26005 '), '59326005');
+  assert.equal(normalizeLot('bc5d2601'), 'BC5D2601');
+  assert.equal(normalizeLot(''), '');
+});
+
+test('BS-240 QC with an unregistered lot auto-registers Bahan QC from analyzer target instead of using the old lot', async () => {
+  const oldLot: GeneralLisQcMaterial = {
+    id: 'qm-au-old',
+    nama_bahan: 'CCM Lv1',
+    level: '1',
+    lot: '058126001',
+    test_kode: 'AU',
+    alat: 'Mindray BS-240',
+    mean_target: 4.5,
+    sd_target: 0.3,
+    status_lot: 'aktif',
+  };
+  const { runs, createdMaterials, errors } = await runBsQcAgainst([oldLot]);
+  assert.deepEqual(errors, []);
+  assert.equal(createdMaterials.length, 2);
+  const lv1 = createdMaterials.find((m) => m.level === '1')!;
+  assert.equal(lv1.lot, '059326005');
+  assert.equal(lv1.test_kode, 'AU');
+  assert.equal(lv1.alat, 'Mindray BS-240');
+  assert.equal(lv1.mean_target, 5.2);
+  assert.equal(lv1.sd_target, 0.4);
+  assert.equal(lv1.status_lot, 'baseline');
+  assert.equal(lv1.tgl_kedaluwarsa, '2027-06-01');
+  assert.equal(runs.length, 2);
+  assert.ok(runs.every((r) => r.qc_material_id !== 'qm-au-old'));
+  assert.equal(runs.find((r) => r.level === '1')!.zscore, 0.5);
+});
+
+test('BS-240 QC with autoCreateQcMaterial=false fails with a specific reason', async () => {
+  const { runs, createdMaterials, errors } = await runBsQcAgainst([], { autoCreateQcMaterial: false });
+  assert.equal(runs.length, 0);
+  assert.equal(createdMaterials.length, 0);
+  assert.equal(errors.length, 2);
+  assert.match(errors[0], /Sebab: AU: belum ada Bahan QC untuk kode tes ini/);
+});
+
+test('matchQcMaterialDetailed explains wrong analyzer, duplicates and unregistered lots', () => {
+  const parsed = parseMindrayBsChemHl7Message(parseHl7Message(BS_RAW_QC_UA), BS_INST, BS_MAP);
+  const msgLv1 = parsed.results![0];
+  const item = msgLv1.items[0];
+  const base: GeneralLisQcMaterial = {
+    id: 'a',
+    nama_bahan: 'CCM Lv1',
+    level: '1',
+    lot: '59326005',
+    test_kode: 'AU',
+    alat: 'Mindray BS-240',
+    mean_target: 5,
+    sd_target: 0.4,
+    status_lot: 'baseline',
+  };
+  // Lot written without the leading zero still matches
+  assert.equal(matchQcMaterialDetailed([base], item, msgLv1, '1', '059326005').material?.id, 'a');
+  // Duplicate entries of the same lot pick the newest
+  const dupA = { ...base, id: 'old', created_date: '2026-12-01T00:00:00Z' };
+  const dupB = { ...base, id: 'new', created_date: '2026-12-10T00:00:00Z' };
+  assert.equal(matchQcMaterialDetailed([dupA, dupB], item, msgLv1, '1', '059326005').material?.id, 'new');
+  // Lot registered for another test level only
+  const r = matchQcMaterialDetailed([{ ...base, level: '2' }], item, msgLv1, '1', '059326005');
+  assert.equal(r.material, null);
+  assert.match(r.reason!, /belum ada Bahan QC level 1/);
+  // Different lot registered: do not evaluate against it
+  const r2 = matchQcMaterialDetailed([{ ...base, lot: '058126001' }], item, msgLv1, '1', '059326005');
+  assert.equal(r2.material, null);
+  assert.equal(r2.lotNotRegistered, true);
+  assert.match(r2.reason!, /lot 059326005 level 1 belum terdaftar \(lot terdaftar: 058126001\)/);
 });
