@@ -208,9 +208,14 @@ export function parseMindrayBc20s30sMessage(
         isQc = true;
       }
       if (isQc) {
-        // Mindray 3107 QC ORU^R01 carries QC Lot No. in OBR-3 (or OBR-2 / PID-3) and QC Level in OBX 05001 or OBR-15
-        if (obr2) deviceMetadata.qcLot = obr2;
+        // Mindray 3107 / BC-30 / BC-5150 QC ORU^R01 carries QC Lot No. in PID-3 (e.g. "B1125H")
+        // or OBR-2/OBR-3 (length >= 4), and File No. (e.g. "1") in OBR-3.
+        if (patientId && patientId.length >= 3) deviceMetadata.qcLot = patientId;
+        else if (obr2 && obr2.length >= 3) deviceMetadata.qcLot = obr2;
         else if (obr3 && obr3.length >= 4) deviceMetadata.qcLot = obr3;
+        if (patientDob && !deviceMetadata.qcExpDate) {
+          deviceMetadata.qcExpDate = patientDob;
+        }
         const obr15 = (seg.fields[15] ?? '').split('^')[0]?.trim();
         if (obr15 && !deviceMetadata.qcLevel) {
           deviceMetadata.qcLevel = obr15;
@@ -285,6 +290,22 @@ export function parseMindrayBc20s30sMessage(
         comments.push(`${primaryCode} access flag: ${accessCheckFlag}`);
       }
 
+      // For QC ORU^R01 (MSH-11=Q), OBX-7 carries the QC control target range "low-high" (Mean ± 2SD).
+      // Scale both bounds with the exact same unit conversion so WBC/PLT/HGB targets match converted values.
+      let qcTargetMean: number | undefined;
+      let qcTargetSd: number | undefined;
+      if (isQc && referenceRange) {
+        const rangeMatch = /^(-?\d+(?:[.,]\d+)?)\s*-\s*(-?\d+(?:[.,]\d+)?)$/.exec(referenceRange);
+        if (rangeMatch) {
+          const lowConv = Number(applyUnitConversion(rangeMatch[1], unit, mapped.entry).value.replace(',', '.'));
+          const highConv = Number(applyUnitConversion(rangeMatch[2], unit, mapped.entry).value.replace(',', '.'));
+          if (Number.isFinite(lowConv) && Number.isFinite(highConv) && highConv > lowConv) {
+            qcTargetMean = Math.round(((lowConv + highConv) / 2) * 10000) / 10000;
+            qcTargetSd = Math.round(((highConv - lowConv) / 4) * 10000) / 10000;
+          }
+        }
+      }
+
       items.push({
         rawCode: primaryCode,
         lisCode: mapped.lisCode,
@@ -298,6 +319,8 @@ export function parseMindrayBc20s30sMessage(
         resultStatus,
         completedAt,
         operatorId: obrOperatorId,
+        qcTargetMean,
+        qcTargetSd,
         valueType: classifyValueType(primaryCode, value),
         unmapped: mapped.unmapped,
       });
@@ -309,6 +332,26 @@ export function parseMindrayBc20s30sMessage(
 
   if (skippedHistograms > 0) {
     deviceMetadata.histogramsSkipped = String(skippedHistograms);
+  }
+
+  // On Mindray BC-30 / BC-5150 QC messages, OBR-3 is often just File No. ("1", "2", "3")
+  // while PID-3 carries the real Lot No. ("B1125H"). Normalize sampleId to "QC-<Lot>" for clarity.
+  if (isQc) {
+    if (!deviceMetadata.qcLot && patientId && patientId.length >= 3) {
+      deviceMetadata.qcLot = patientId;
+    }
+    if (!deviceMetadata.qcExpDate && patientDob) {
+      deviceMetadata.qcExpDate = patientDob;
+    }
+    if (/^\d{1,3}$/.test(sampleId) && deviceMetadata.qcLot) {
+      deviceMetadata.qcFileNo = sampleId;
+      sampleId = `QC-${deviceMetadata.qcLot}`;
+    }
+    if (!deviceMetadata.qcControlName && deviceMetadata.qcLot) {
+      const lvl = (deviceMetadata.qcLevel ?? '').trim().toUpperCase();
+      const lvlLabel = lvl === 'L' ? 'Low' : lvl === 'M' || lvl === 'N' ? 'Normal' : lvl === 'H' ? 'High' : lvl;
+      deviceMetadata.qcControlName = lvlLabel ? `QC ${lvlLabel} (${deviceMetadata.qcLot})` : `QC ${deviceMetadata.qcLot}`;
+    }
   }
 
   // On Mindray BC-5150 / BC-20s/30s without a barcode scanner, OBR-3 is often just the daily counter ("1", "2", "3"),

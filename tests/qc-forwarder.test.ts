@@ -525,3 +525,129 @@ test('matchQcMaterialDetailed explains wrong analyzer, duplicates and unregister
   assert.equal(r2.lotNotRegistered, true);
   assert.match(r2.reason!, /lot 059326005 level 1 belum terdaftar \(lot terdaftar: 058126001\)/);
 });
+
+test('Mindray BC-30 QC extracts PID-3 lot, PID-7 exp, OBX-7 target mean/SD, auto-registers 8 CBC Bahan QC, and separates from BC-5150', async () => {
+  const bc30Inst = {
+    id: 'mindray-bc20s-30s-1',
+    name: 'Mindray BC-30',
+    driver: 'mindray-bc20s-30s' as const,
+    enabled: true,
+    transport: 'tcp-client' as const,
+    host: '192.168.10.31',
+    port: 5100,
+  };
+  const bcMappings = {
+    'mindray-bc20s-30s': {
+      WBC: { lisCode: 'LEU', name: 'Leukosit', multiplier: 1000, applyMultiplierIfUnitMatches: ['10*9', '10*3'], targetUnit: '/mm3', decimals: 0 },
+      HGB: { lisCode: 'HB', name: 'Hemoglobin', targetUnit: 'g/dL' },
+      PLT: { lisCode: 'TROM', name: 'Trombosit', multiplier: 1000, applyMultiplierIfUnitMatches: ['10*9', '10*3'], targetUnit: '/mm3', decimals: 0 },
+      PDW: { lisCode: 'PDW', name: 'PDW' },
+    },
+  };
+  // Exact live HL7 QC message captured from Mindray BC-30
+  const rawBc30Qc = [
+    'MSH|^~\\&|||||20261217103650||ORU^R01|11|Q|2.3.1||||||UNICODE',
+    'PID|1||B1125H||||20260205000000',
+    'OBR|1||1|00003^LJ QCR^99MRC|||20261119125800|||||||||||||||||HM',
+    'OBX|1|IS|05001^Qc Level^99MRC||H||||||F',
+    'OBX|2|IS|08002^Blood Mode^99MRC||W||||||F',
+    'OBX|3|NM|6690-2^WBC^LN||7.6|10*9/L|19.8-24.8|L~N|||F',
+    'OBX|7|NM|718-7^HGB^LN||13.3|g/dL|18.2-19.8|L~N|||F',
+    'OBX|14|NM|777-3^PLT^LN||244|10*9/L|510-630|L~N|||F',
+    'OBX|16|NM|32207-3^PDW^LN||17.1| |13.6-19.6|N|||F',
+  ].join('\r');
+
+  const parsed = parseMindrayBc20s30sMessage(parseHl7Message(rawBc30Qc), bc30Inst, bcMappings);
+  assert.equal(parsed.kind, 'result');
+  assert.ok(parsed.result);
+  assert.equal(parsed.result.isQc, true);
+  assert.equal(parsed.result.sampleId, 'QC-B1125H');
+  assert.equal(parsed.result.deviceMetadata.qcLot, 'B1125H');
+  assert.equal(parsed.result.deviceMetadata.qcExpDate, '20260205');
+  assert.equal(parsed.result.deviceMetadata.qcLevel, 'H');
+
+  const leuItem = parsed.result.items.find((i) => i.lisCode === 'LEU')!;
+  const hbItem = parsed.result.items.find((i) => i.lisCode === 'HB')!;
+  const tromItem = parsed.result.items.find((i) => i.lisCode === 'TROM')!;
+  assert.equal(leuItem.qcTargetMean, 22300);
+  assert.equal(leuItem.qcTargetSd, 1250);
+  assert.equal(hbItem.qcTargetMean, 19);
+  assert.equal(hbItem.qcTargetSd, 0.4);
+  assert.equal(tromItem.qcTargetMean, 570000);
+  assert.equal(tromItem.qcTargetSd, 30000);
+
+  // Must NOT match a BC-5150 material with the same lot/test
+  const bc5150Mat: GeneralLisQcMaterial = {
+    id: 'm-5150',
+    nama_bahan: 'BC-5D High',
+    level: '3',
+    lot: 'B1125H',
+    test_kode: 'HB',
+    alat: 'Mindray BC-5150',
+    mean_target: 19,
+    sd_target: 0.4,
+    status_lot: 'baseline',
+  };
+  assert.equal(matchQcMaterialDetailed([bc5150Mat], hbItem, parsed.result, '3', 'B1125H').material, null);
+
+  // Auto-registers Bahan QC for LEU, HB, TROM (skipping PDW) and posts QcRun entries
+  const createdMaterials: GeneralLisQcMaterial[] = [];
+  const createdRuns: GeneralLisQcRun[] = [];
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    let body: Record<string, unknown> = {};
+    if (req.method === 'POST' || req.method === 'PUT') {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    }
+    res.setHeader('content-type', 'application/json');
+    if (req.method === 'GET' && url.pathname === '/api/entities/QcMaterial') return res.end(JSON.stringify(createdMaterials));
+    if (req.method === 'POST' && url.pathname === '/api/entities/QcMaterial') {
+      const m = { ...(body as unknown as GeneralLisQcMaterial), id: `qm-${createdMaterials.length + 1}` };
+      createdMaterials.push(m);
+      return res.end(JSON.stringify(m));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/QcRun') return res.end(JSON.stringify(createdRuns));
+    if (req.method === 'POST' && url.pathname === '/api/entities/QcRun') {
+      const r = { ...(body as unknown as GeneralLisQcRun), id: `qr-${createdRuns.length + 1}` };
+      createdRuns.push(r);
+      return res.end(JSON.stringify(r));
+    }
+    res.end('[]');
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const port = (server.address() as { port: number }).port;
+  try {
+    const store = new BridgeStore(':memory:');
+    const forwarder = new LisForwarder(
+      {
+        mode: 'base44',
+        base44ApiBaseUrl: `http://127.0.0.1:${port}/api/entities`,
+        apiKey: 'k',
+        resultEndpointUrl: '',
+        orderQueryEndpointUrl: '',
+        timeoutMs: 3000,
+        retryIntervalMs: 5000,
+        maxRetries: 1,
+        forwardQcResults: true,
+      },
+      store
+    );
+    store.saveLabResult(parsed.result, true);
+    await forwarder.flushOnce();
+
+    assert.deepEqual(
+      createdMaterials.map((m) => [m.alat, m.test_kode, m.level, m.lot, m.tgl_kedaluwarsa, m.mean_target, m.sd_target]),
+      [
+        ['Mindray BC-30', 'LEU', '3', 'B1125H', '2026-02-05', 22300, 1250],
+        ['Mindray BC-30', 'HB', '3', 'B1125H', '2026-02-05', 19, 0.4],
+        ['Mindray BC-30', 'TROM', '3', 'B1125H', '2026-02-05', 570000, 30000],
+      ]
+    );
+    assert.equal(createdRuns.length, 3);
+    assert.ok(createdRuns.every((r) => r.status === 'ditolak' && r.aturan_dilanggar?.includes('1-3s')));
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});

@@ -3,7 +3,9 @@ import type {
   NormalizedLabMessage,
   NormalizedResultItem,
 } from '../types.ts';
-import { classifySampleForHematology, parseAnalyzerValue } from './hematology-rules.ts';
+import { HEMATOLOGY_DRIVERS, classifySampleForHematology, parseAnalyzerValue } from './hematology-rules.ts';
+
+const HEMATOLOGY_AUTO_QC_KODES = new Set(['HB', 'LEU', 'ERI', 'HT', 'TROM', 'MCV', 'MCH', 'MCHC']);
 
 export interface GeneralLisQcMaterial {
   id: string;
@@ -270,7 +272,7 @@ export function matchQcMaterialDetailed(
     let score = lotHits.includes(m) ? 100 : 0;
     const alat = alatMatches(m.alat, msg);
     if (alat === true) score += 30;
-    else if (alat === false) score -= 50;
+    else if (alat === false) score -= 200;
     if (m.status_lot === 'aktif') score += 5;
     return { material: m, score };
   });
@@ -421,16 +423,41 @@ export function buildAutoQcMaterial(
   value: number
 ): { material?: Omit<GeneralLisQcMaterial, 'id'>; reason?: string } {
   const lot = (msg.deviceMetadata.qcLot || '').trim();
-  const mean = Number((msg.deviceMetadata.qcTargetMean ?? '').replace(',', '.'));
-  const sd = Number((msg.deviceMetadata.qcTargetSd ?? '').replace(',', '.'));
+  const hasPerItemTarget =
+    typeof item.qcTargetMean === 'number' &&
+    typeof item.qcTargetSd === 'number' &&
+    item.qcTargetMean > 0 &&
+    item.qcTargetSd > 0;
+  const mean = hasPerItemTarget
+    ? item.qcTargetMean!
+    : Number((msg.deviceMetadata.qcTargetMean ?? '').replace(',', '.'));
+  const sd = hasPerItemTarget
+    ? item.qcTargetSd!
+    : Number((msg.deviceMetadata.qcTargetSd ?? '').replace(',', '.'));
+
+  // For hematology analyzers (Mindray BC-30 / BC-5150 / Sysmex XN-330), only auto-create Bahan QC
+  // for the 8 core CBC parameters that exist in LIS Umum (skip auxiliary indices like PDW, PLCC, MID#).
+  if (HEMATOLOGY_DRIVERS.has(msg.driver) && !HEMATOLOGY_AUTO_QC_KODES.has(item.lisCode.trim().toUpperCase())) {
+    return {};
+  }
+
   if (!lot) return { reason: 'alat tidak mengirim nomor lot, daftarkan manual' };
   if (!qcLevel) return { reason: 'level kontrol tidak terbaca, daftarkan manual' };
   if (item.unmapped) return { reason: `kode ${item.rawCode} belum ada di test-mappings.json` };
   if (!(mean > 0) || !(sd > 0)) return { reason: 'alat tidak mengirim mean/SD target, daftarkan manual' };
+
   // Guard against unit mismatch between the analyzer's target and the converted result.
-  if (Math.abs((value - mean) / sd) > 6) {
+  // When target comes from per-item OBX-7 (converted with the exact same multiplier as value),
+  // check 10x order-of-magnitude ratio so genuine out-of-control QC (>6 SD) still records as ditolak.
+  if (hasPerItemTarget) {
+    const ratio = value / mean;
+    if (ratio < 0.1 || ratio > 10) {
+      return { reason: `nilai ${value} jauh beda skala dari target alat ${roundTo(mean, 2)} (cek satuan), daftarkan manual` };
+    }
+  } else if (Math.abs((value - mean) / sd) > 6) {
     return { reason: `nilai ${value} jauh dari target alat ${mean} ± ${sd} (cek satuan), daftarkan manual` };
   }
+
   const nama = (msg.deviceMetadata.qcControlName || '').trim() || 'Kontrol QC';
   return {
     material: {

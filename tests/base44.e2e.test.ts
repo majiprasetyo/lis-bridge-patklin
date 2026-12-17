@@ -318,7 +318,11 @@ describe('Base44 LIS Labkes PWK Integration End-to-End', () => {
     );
     assert.match(ack, /MSA\|AA\|102/);
 
-    await waitFor(() => results.some((r) => r.order_id === 'ord-2' && r.test_kode === 'HB'));
+    await waitFor(
+      () =>
+        results.some((r) => r.order_id === 'ord-2' && r.test_kode === 'HB') &&
+        orders.find((o) => o.id === 'ord-2')?.status === 'diperiksa'
+    );
 
     const hb = results.find((r) => r.order_id === 'ord-2' && r.test_kode === 'HB');
     const leu = results.find((r) => r.order_id === 'ord-2' && r.test_kode === 'LEU');

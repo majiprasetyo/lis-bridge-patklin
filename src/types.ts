@@ -93,6 +93,8 @@ export interface NormalizedResultItem {
   valueType: 'numeric' | 'qualitative' | 'flag' | 'graphic';
   completedAt?: string;
   operatorId?: string;
+  qcTargetMean?: number;
+  qcTargetSd?: number;
   unmapped: boolean;
 }
 
