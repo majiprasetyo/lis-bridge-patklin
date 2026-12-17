@@ -1,4 +1,5 @@
 import { BridgeStore } from './db/store.ts';
+import { parseCaretiumXca30Block } from './drivers/caretium-xca30.ts';
 import {
   buildDiasysR910OrderResponse,
   parseDiasysR910Message,
@@ -108,7 +109,7 @@ export class LisBridgeApp {
         inst.driver === 'mindray-bs-chem'
       ) {
         await this.startHl7Instrument(inst);
-      } else if (inst.driver === 'mindray-ua600') {
+      } else if (inst.driver === 'mindray-ua600' || inst.driver === 'caretium-xca30') {
         await this.startAsciiInstrument(inst);
       }
     }
@@ -362,6 +363,14 @@ export class LisBridgeApp {
           lastActivityAt: new Date().toISOString(),
           messagesReceived: (cur?.messagesReceived ?? 0) + 1,
         });
+        if (inst.driver === 'caretium-xca30') {
+          const parsedList = parseCaretiumXca30Block(rawText, inst, this.mappings);
+          for (const parsed of parsedList) {
+            parsed.rawLogId = rawLogId;
+            await this.forwarder.enqueueAndTrySend(parsed);
+          }
+          return;
+        }
         const parsed = parseMindrayUa600Block(rawText, inst, this.mappings);
         if (parsed) {
           parsed.rawLogId = rawLogId;

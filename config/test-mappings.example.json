@@ -265,5 +265,14 @@
     "CRP": { "lisCode": "CRP", "name": "CRP", "loinc": "1988-5", "targetUnit": "mg/L" },
     "ASO": { "lisCode": "ASO", "name": "ASO", "targetUnit": "IU/mL" },
     "RF": { "lisCode": "RF", "name": "Rheumatoid Factor", "targetUnit": "IU/mL" }
+  },
+  "caretium-xca30": {
+    "ESR": {
+      "lisCode": "LED",
+      "lisCodeAliases": ["ESR"],
+      "name": "Laju Endap Darah",
+      "loinc": "30341-2",
+      "targetUnit": "mm/jam"
+    }
   }
 }

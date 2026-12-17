@@ -4,7 +4,8 @@ export type DriverType =
   | 'sdbiosensor-f200'
   | 'mindray-ua600'
   | 'mindray-bc20s-30s'
-  | 'mindray-bs-chem';
+  | 'mindray-bs-chem'
+  | 'caretium-xca30';
 
 export type TransportType = 'tcp-server' | 'tcp-client' | 'serial';
 

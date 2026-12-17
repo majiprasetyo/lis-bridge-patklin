@@ -3,6 +3,7 @@ import net from 'node:net';
 import { describe, it } from 'node:test';
 import { loadTestMappings } from '../src/config.ts';
 import { BridgeStore } from '../src/db/store.ts';
+import { parseCaretiumXca30Block } from '../src/drivers/caretium-xca30.ts';
 import {
   buildDiasysR910OrderResponse,
   parseDiasysR910Message,
@@ -431,5 +432,29 @@ describe('LIS Bridge Unit Tests (Protocol Parsers, Builders, SQLite Store)', () 
     } finally {
       await engine.stop();
     }
+  });
+
+  it('Caretium XC-A30 driver parses positional LIS line and labeled print block to LED', () => {
+    const inst: InstrumentConfig = {
+      id: 'caretium-xca30-1',
+      name: 'Caretium XC-A30',
+      driver: 'caretium-xca30',
+      enabled: true,
+      transport: 'serial',
+    };
+    const res1 = parseCaretiumXca30Block('06 001 000000000000000001 37\r\n07 002 LK-261217-0002 15\r\n', inst, mappings);
+    assert.equal(res1.length, 2);
+    assert.equal(res1[0].sampleId, '001');
+    assert.equal(res1[0].items[0].lisCode, 'LED');
+    assert.equal(res1[0].items[0].value, '37');
+    assert.equal(res1[0].items[0].unit, 'mm/jam');
+    assert.equal(res1[1].sampleId, 'LK-261217-0002');
+    assert.equal(res1[1].items[0].value, '15');
+
+    const res2 = parseCaretiumXca30Block('ID: 005\r\nHole: 12\r\nESR: 24 mm/h\r\n', inst, mappings);
+    assert.equal(res2.length, 1);
+    assert.equal(res2[0].sampleId, '005');
+    assert.equal(res2[0].items[0].lisCode, 'LED');
+    assert.equal(res2[0].items[0].value, '24');
   });
 });
