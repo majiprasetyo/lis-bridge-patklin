@@ -764,3 +764,178 @@ test('Glukosa 2 Jam PP (2PP / 2JPP) strips phase tag, routes to KIM-002 (includi
     server.close();
   }
 });
+
+test('Mindray UA-600T numeric Sample ID (000001) safely matches today tail sequence on LIS Umum & MCU Haji and guards collisions', async () => {
+  const mcuPosted: Array<Record<string, unknown>> = [];
+  const genPosted: Array<Record<string, unknown>> = [];
+
+  const mcuServer = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const q = url.searchParams.get('q') ? JSON.parse(url.searchParams.get('q')!) : {};
+    let body: Record<string, unknown> = {};
+    if (req.method === 'POST' || req.method === 'PUT') {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    }
+    res.setHeader('content-type', 'application/json');
+
+    if (req.method === 'GET' && url.pathname === '/api/entities/Sample') return res.end('[]');
+    if (req.method === 'GET' && url.pathname === '/api/entities/JemaahHaji') {
+      return res.end(
+        JSON.stringify([
+          { id: 'j-2', nama_jemaah: 'SITI HAWA', jenis_kelamin: 'P' },
+          { id: 'j-3', nama_jemaah: 'AHMAD YANI', jenis_kelamin: 'L' },
+        ])
+      );
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/JemaahHaji/j-2') {
+      return res.end(JSON.stringify({ id: 'j-2', nama_jemaah: 'SITI HAWA', jenis_kelamin: 'P' }));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/JemaahHaji/j-3') {
+      return res.end(JSON.stringify({ id: 'j-3', nama_jemaah: 'AHMAD YANI', jenis_kelamin: 'L' }));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/PendaftaranMCU') {
+      const all = [
+        { id: 'p-2', jemaah_id: 'j-2', nomor_registrasi: 'MCU-1448-1712-002', tanggal_registrasi: '2026-12-17', status: 'Sudah Terdaftar' },
+        { id: 'p-3', jemaah_id: 'j-3', nomor_registrasi: 'MCU-1448-1712-003', tanggal_registrasi: '2026-12-17', status: 'Sudah Terdaftar' },
+      ];
+      if (q.nomor_registrasi) return res.end(JSON.stringify(all.filter((p) => p.nomor_registrasi === q.nomor_registrasi)));
+      if (q.tanggal_registrasi) return res.end(JSON.stringify(all.filter((p) => p.tanggal_registrasi === q.tanggal_registrasi)));
+      return res.end('[]');
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/MasterTest') {
+      return res.end(JSON.stringify([{ id: 'mt-u-ph', kode: 'URI-006', name: 'pH', category: 'Urine Lengkap' }]));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/MCUPemeriksaanItem') {
+      return res.end(
+        JSON.stringify([
+          { id: `mi-${q.pendaftaran_id}-ph`, pendaftaran_id: q.pendaftaran_id, test_id: 'mt-u-ph', kode: 'URI-006', nama: 'pH', status: 'Belum' },
+        ])
+      );
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/TestResult') return res.end('[]');
+    if (req.method === 'POST' && url.pathname === '/api/entities/TestResult') {
+      mcuPosted.push(body);
+      return res.end(JSON.stringify({ id: `tr-${mcuPosted.length}`, ...body }));
+    }
+    if (req.method === 'PUT') return res.end(JSON.stringify({ ok: true }));
+    res.end('[]');
+  });
+
+  const genServer = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const q = url.searchParams.get('q') ? JSON.parse(url.searchParams.get('q')!) : {};
+    let body: Record<string, unknown> = {};
+    if (req.method === 'POST' || req.method === 'PUT') {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    }
+    res.setHeader('content-type', 'application/json');
+
+    const orders = [
+      { id: 'o-1', no_lab: 'LK-261217-0001', patient_id: 'pat-1', nama_pasien: 'BUDI UMUM', tgl_order: '2026-12-17', status: 'diterima' },
+      // Order #0002 has Hematology ONLY (no Urine!) -> must NOT collide with MCU-1448-1712-002!
+      { id: 'o-2', no_lab: 'LK-261217-0002', patient_id: 'pat-2', nama_pasien: 'DARAH ONLY', tgl_order: '2026-12-17', status: 'diterima' },
+      // Order #0003 has Urine -> collides with MCU-1448-1712-003 when sampleId is bare "000003"!
+      { id: 'o-3', no_lab: 'LK-261217-0003', patient_id: 'pat-3', nama_pasien: 'RINA UMUM', tgl_order: '2026-12-17', status: 'diterima' },
+    ];
+    if (req.method === 'GET' && url.pathname === '/api/entities/Specimen') return res.end('[]');
+    if (req.method === 'GET' && url.pathname === '/api/entities/Order') {
+      if (q.no_lab) return res.end(JSON.stringify(orders.filter((o) => o.no_lab === q.no_lab)));
+      if (q.tgl_order) return res.end(JSON.stringify(orders.filter((o) => o.tgl_order === q.tgl_order)));
+      return res.end(JSON.stringify(orders));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/OrderItem') {
+      if (q.order_id === 'o-1' || q.order_id === 'o-3') {
+        return res.end(JSON.stringify([{ id: `oi-${q.order_id}-ph`, order_id: q.order_id, no_lab: q.order_id === 'o-1' ? 'LK-261217-0001' : 'LK-261217-0003', test_kode: 'U-PH', test_nama: 'pH Urine', status: 'menunggu' }]));
+      }
+      if (q.order_id === 'o-2') {
+        return res.end(JSON.stringify([{ id: 'oi-o2-hb', order_id: 'o-2', no_lab: 'LK-261217-0002', test_kode: 'HB', test_nama: 'Hemoglobin', status: 'menunggu' }]));
+      }
+      return res.end('[]');
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/Result') return res.end('[]');
+    if (req.method === 'POST' && url.pathname === '/api/entities/Result') {
+      genPosted.push(body);
+      return res.end(JSON.stringify({ id: `r-${genPosted.length}`, ...body }));
+    }
+    if (req.method === 'PUT') return res.end(JSON.stringify({ ok: true }));
+    res.end('[]');
+  });
+
+  await new Promise<void>((r) => mcuServer.listen(0, '127.0.0.1', () => r()));
+  await new Promise<void>((r) => genServer.listen(0, '127.0.0.1', () => r()));
+  const mcuPort = (mcuServer.address() as { port: number }).port;
+  const genPort = (genServer.address() as { port: number }).port;
+  const store = new BridgeStore(':memory:');
+
+  try {
+    const forwarder = new LisForwarder(
+      {
+        mode: 'dual',
+        base44ApiBaseUrl: `http://127.0.0.1:${mcuPort}/api/entities`,
+        apiKey: 'mcu-k',
+        generalLis: { apiBaseUrl: `http://127.0.0.1:${genPort}/api/entities`, apiKey: 'gen-k' },
+        resultEndpointUrl: '',
+        orderQueryEndpointUrl: '',
+        timeoutMs: 3000,
+        retryIntervalMs: 5000,
+        maxRetries: 1,
+        forwardQcResults: false,
+      },
+      store
+    );
+
+    const mkUrineMsg = (sampleId: string, ph: string): NormalizedLabMessage => ({
+      instrumentId: 'mindray-ua600-1',
+      instrumentName: 'Mindray UA-600T',
+      driver: 'mindray-ua600',
+      protocol: 'ASCII-STREAM',
+      receivedAt: '2026-12-17T02:00:00.000Z',
+      sampleId,
+      sampleType: 'URINE',
+      isQc: false,
+      comments: [],
+      deviceMetadata: { measuredAt: '2026-12-17 09:00:00' },
+      items: [{ rawCode: 'PH', lisCode: 'U-PH', name: 'pH Urine', value: ph, valueType: 'numeric', unmapped: false }],
+    });
+
+    // 1. "000001" -> matches LK-261217-0001 (LIS Umum) unambiguously
+    store.saveLabResult(mkUrineMsg('000001', '6.0'), false);
+    // 2. "000002" -> matches MCU-1448-1712-002 unambiguously (LK-...-0002 has no Urine tests!)
+    store.saveLabResult(mkUrineMsg('000002', '6.5'), false);
+    // 3. "000003" -> collides between LK-261217-0003 and MCU-1448-1712-003 -> must FAIL safely!
+    const ambig = store.saveLabResult(mkUrineMsg('000003', '7.0'), false);
+    // 4. Prefix override "100003" -> LIS Umum LK-261217-0003, "200003" -> MCU Haji MCU-1448-1712-003
+    store.saveLabResult(mkUrineMsg('100003', '5.5'), false);
+    store.saveLabResult(mkUrineMsg('200003', '7.5'), false);
+
+    await forwarder.flushOnce();
+
+    assert.deepEqual(
+      genPosted.map((r) => [r.no_lab, r.nilai_teks]),
+      [
+        ['LK-261217-0001', '6.0'],
+        ['LK-261217-0003', '5.5'],
+      ]
+    );
+    assert.deepEqual(
+      mcuPosted.map((r) => [r.registration_number, r.result_value]),
+      [
+        ['MCU-1448-1712-002', '6,5'],
+        ['MCU-1448-1712-003', '7,5'],
+      ]
+    );
+
+    const rows = store.listResults(10);
+    const ambigRow = rows.find((r) => r.outbox_id === ambig.outboxId);
+    assert.equal(ambigRow?.outbox_status, 'FAILED');
+    assert.match(ambigRow?.last_error ?? '', /cocok ke 2 pasien Urinalisis.*LK-261217-0003.*MCU-1448-1712-003/);
+  } finally {
+    store.close();
+    mcuServer.close();
+    genServer.close();
+  }
+});

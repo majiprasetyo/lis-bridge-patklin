@@ -235,6 +235,17 @@ function mapMcuItemToLisCode(item: McuHajiPemeriksaanItem): string | null {
   if (nama.includes('alkali fosfatase') || nama === 'alp') return 'ALP';
   if (nama.includes('gamma gt') || nama === 'ggt') return 'GGT';
   if (nama.includes('hba1c')) return 'HBA1C';
+  // Urine chemistry fallback when MCUPemeriksaanItem.kode is blank
+  if (nama.includes('leukosit (kimia)') || nama.includes('leukosit esterase')) return 'U-LEU';
+  if (nama === 'nitrit' || nama.includes('nitrit')) return 'U-NIT';
+  if (nama === 'ph' || nama.includes('ph urin')) return 'U-PH';
+  if (nama.includes('urobilinogen')) return 'U-URO';
+  if (nama.includes('protein urin') || nama === 'protein') return 'U-PROT';
+  if (nama.includes('blood') || nama.includes('darah urin')) return 'U-BLD';
+  if (nama.includes('glukosa urin') || nama === 'gluko') return 'U-GLU';
+  if (nama.includes('berat jenis')) return 'U-BJ';
+  if (nama.includes('keton')) return 'U-KET';
+  if (nama === 'bilirubin' || nama.includes('bilirubin urin')) return 'U-BIL';
   return kode || null;
 }
 
@@ -1270,5 +1281,73 @@ export class McuHajiAdapter {
     }
 
     return results;
+  }
+
+  /**
+   * Finds active MCU Haji registrations on `dateIso` whose registration tail matches `seqNum`
+   * (e.g. seqNum=1 -> `-001` or `-0001`) AND that have at least 1 Urine strip item (`URI-004..URI-013`).
+   * Used for numeric-only analyzers like Mindray UA-600T (`000001` -> `MCU-1448-1712-001`).
+   */
+  async findUrineCandidatesByDailySeq(
+    cfg: LisConfig,
+    seqNum: number,
+    dateIso: string,
+    fetchJson: McuHajiFetchFn
+  ): Promise<Array<{ nomorRegistrasi: string; patientName: string }>> {
+    const baseUrl = cfg.base44ApiBaseUrl;
+    if (!baseUrl || seqNum <= 0) return [];
+
+    const seq3 = String(seqNum).padStart(3, '0');
+    const seq4 = String(seqNum).padStart(4, '0');
+    const URINE_KODES = new Set([
+      'URI-004', 'URI-005', 'URI-006', 'URI-007', 'URI-008',
+      'URI-009', 'URI-010', 'URI-011', 'URI-012', 'URI-013',
+      'U-LEU', 'U-NIT', 'U-PH', 'U-URO', 'U-PROT', 'U-BLD', 'U-GLU', 'U-BJ', 'U-KET', 'U-BIL',
+    ]);
+
+    const pRes = await fetchJson(
+      buildEntityUrl(baseUrl, 'PendaftaranMCU', undefined, { tanggal_registrasi: dateIso }, 200),
+      { method: 'GET' }
+    );
+    const matchingPends = extractList<McuHajiPendaftaran>(pRes.json).filter((p) => {
+      const st = (p.status ?? '').trim().toLowerCase();
+      if (st === 'selesai' || st === 'batal') return false;
+      const reg = (p.nomor_registrasi ?? '').trim();
+      const pid = (p.id_pendaftaran ?? '').trim();
+      return (
+        reg.endsWith(`-${seq3}`) ||
+        reg.endsWith(`-${seq4}`) ||
+        pid.endsWith(`-${seq3}`) ||
+        pid.endsWith(`-${seq4}`)
+      );
+    });
+
+    if (matchingPends.length === 0) return [];
+
+    const allJemaah = await this.getAllJemaah(baseUrl, fetchJson);
+    const jemaahById = new Map(allJemaah.map((j) => [j.id, j.nama_jemaah]));
+    const out: Array<{ nomorRegistrasi: string; patientName: string }> = [];
+
+    for (const p of matchingPends) {
+      const itemsRes = await fetchJson(
+        buildEntityUrl(baseUrl, 'MCUPemeriksaanItem', undefined, { pendaftaran_id: p.id }, 200),
+        { method: 'GET' }
+      );
+      const items = extractList<McuHajiPemeriksaanItem>(itemsRes.json);
+      const hasUrine = items.some((mi) => {
+        const k = (mi.kode ?? '').trim().toUpperCase();
+        if (URINE_KODES.has(k)) return true;
+        const inferred = mapMcuItemToLisCode(mi);
+        return Boolean(inferred && URINE_KODES.has(inferred));
+      });
+      if (hasUrine) {
+        out.push({
+          nomorRegistrasi: p.nomor_registrasi,
+          patientName: jemaahById.get(p.jemaah_id) || p.nomor_registrasi,
+        });
+      }
+    }
+
+    return out;
   }
 }

@@ -564,9 +564,153 @@ export class LisForwarder {
     }
   }
 
+  private extractUa600MeasurementDateIso(msg: NormalizedLabMessage): string {
+    const measured = (msg.deviceMetadata.measuredAt ?? '').trim();
+    const m = /^(\d{4})[-/](\d{2})[-/](\d{2})/.exec(measured);
+    if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+    const wib = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    return wib.toISOString().slice(0, 10);
+  }
+
+  private parseUa600NumericSequence(sampleId: string): {
+    seqNum: number;
+    targetHint: 'both' | 'general' | 'mcuhaji';
+  } | null {
+    const clean = sampleId.trim();
+    if (!/^\d{1,6}$/.test(clean)) return null;
+    const rawNum = Number(clean);
+    if (!Number.isFinite(rawNum) || rawNum <= 0) return null;
+    // Optional 6-digit prefix convention when both LIS Umum & MCU Haji run Urine on the same day:
+    // 100001..109999 -> LIS Umum (LK-...-0001), 200001..209999 -> MCU Haji (MCU-...-001)
+    if (clean.length === 6 && clean.startsWith('10') && rawNum > 100000) {
+      return { seqNum: rawNum - 100000, targetHint: 'general' };
+    }
+    if (clean.length === 6 && clean.startsWith('20') && rawNum > 200000) {
+      return { seqNum: rawNum - 200000, targetHint: 'mcuhaji' };
+    }
+    if (rawNum <= 9999) {
+      return { seqNum: rawNum, targetHint: 'both' };
+    }
+    return null;
+  }
+
+  private async findGeneralLisUrineCandidatesByDailySeq(
+    seqNum: number,
+    dateIso: string,
+    target: GeneralLisTargetConfig
+  ): Promise<Array<{ noLab: string; patientName: string }>> {
+    if (!target.apiBaseUrl || seqNum <= 0) return [];
+    const seq3 = String(seqNum).padStart(3, '0');
+    const seq4 = String(seqNum).padStart(4, '0');
+    const URINE_KODES = new Set([
+      'U-LEU', 'U-NIT', 'U-PH', 'U-URO', 'U-PROT', 'U-BLD', 'U-GLU', 'U-BJ', 'U-KET', 'U-BIL',
+    ]);
+
+    const ordRes = await this.fetchJson(
+      this.base44Url('Order', undefined, { tgl_order: dateIso }, target.apiBaseUrl, 200),
+      { method: 'GET' },
+      target.apiKey
+    );
+    const matchingOrders = extractList<Base44Order>(ordRes.json).filter((o) => {
+      if (o.status === 'batal' || o.status === 'diserahkan') return false;
+      const noLab = (o.no_lab ?? '').trim();
+      return noLab.endsWith(`-${seq4}`) || noLab.endsWith(`-${seq3}`);
+    });
+
+    const out: Array<{ noLab: string; patientName: string }> = [];
+    for (const ord of matchingOrders) {
+      const oiRes = await this.fetchJson(
+        this.base44Url('OrderItem', undefined, { order_id: ord.id }, target.apiBaseUrl, 100),
+        { method: 'GET' },
+        target.apiKey
+      );
+      const items = extractList<Base44OrderItem>(oiRes.json);
+      if (items.some((oi) => URINE_KODES.has((oi.test_kode ?? '').trim().toUpperCase()))) {
+        out.push({ noLab: ord.no_lab, patientName: ord.nama_pasien || ord.no_lab });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Resolves Mindray UA-600T numeric-only Sample IDs (e.g. "000001") against today's
+   * Urinalisis orders/registrations ending with `-0001` (LIS Umum) or `-001` (MCU Haji).
+   * Clinical guard: strictly requires 1 unambiguous patient match; rejects with candidate list if ambiguous.
+   */
+  private async deliverUa600NumericSequence(
+    msg: NormalizedLabMessage,
+    mode: 'dual' | 'base44' | 'mcuhaji'
+  ): Promise<boolean> {
+    if (msg.driver !== 'mindray-ua600') return false;
+    const parsed = this.parseUa600NumericSequence(msg.sampleId);
+    if (!parsed) return false;
+
+    const { seqNum, targetHint } = parsed;
+    const dateIso = this.extractUa600MeasurementDateIso(msg);
+    const seq3 = String(seqNum).padStart(3, '0');
+    const seq4 = String(seqNum).padStart(4, '0');
+    const generalTarget = this.getGeneralLisTarget();
+
+    const searchGeneral =
+      (mode === 'base44' || (mode === 'dual' && targetHint !== 'mcuhaji')) && Boolean(generalTarget.apiBaseUrl);
+    const searchMcu =
+      (mode === 'mcuhaji' || (mode === 'dual' && targetHint !== 'general')) && Boolean(this.cfg.base44ApiBaseUrl);
+
+    const [genCandidates, mcuCandidates] = await Promise.all([
+      searchGeneral ? this.findGeneralLisUrineCandidatesByDailySeq(seqNum, dateIso, generalTarget) : Promise.resolve([]),
+      searchMcu
+        ? this.mcuHaji.findUrineCandidatesByDailySeq(this.cfg, seqNum, dateIso, (url, init) =>
+            this.fetchJson(url, init, this.cfg.apiKey)
+          )
+        : Promise.resolve([]),
+    ]);
+
+    const allCandidates: Array<{ target: 'general' | 'mcuhaji'; code: string; name: string }> = [
+      ...genCandidates.map((c) => ({ target: 'general' as const, code: c.noLab, name: c.patientName })),
+      ...mcuCandidates.map((c) => ({ target: 'mcuhaji' as const, code: c.nomorRegistrasi, name: c.patientName })),
+    ];
+
+    if (allCandidates.length === 0) {
+      throw new Error(
+        `Nomor urut UA-600T '${msg.sampleId}' (tgl ${dateIso}) tidak cocok dengan pasien Urinalisis di LIS Umum (LK-...-${seq4}) maupun MCU Haji (MCU-...-${seq3}). Gunakan tombol Koreksi ID.`
+      );
+    }
+
+    if (allCandidates.length > 1) {
+      const desc = allCandidates.map((c) => `${c.code} (${c.name})`).join(' dan ');
+      throw new Error(
+        `Nomor urut UA-600T '${msg.sampleId}' cocok ke ${allCandidates.length} pasien Urinalisis hari ini: ${desc}. Gunakan tombol Koreksi ID di dashboard (atau awalan 10${seq4} utk LIS Umum / 20${seq4} utk MCU Haji) agar tidak tertukar.`
+      );
+    }
+
+    const winner = allCandidates[0];
+    const resolvedMsg: NormalizedLabMessage = {
+      ...msg,
+      sampleId: winner.code,
+      comments: [
+        ...msg.comments,
+        `Auto-cocok nomor urut UA-600T '${msg.sampleId}' -> ${winner.code} (cek manual)`,
+      ],
+    };
+
+    if (winner.target === 'general') {
+      await this.deliverToBase44(resolvedMsg, generalTarget, false);
+    } else {
+      await this.mcuHaji.deliverMessage(this.cfg, resolvedMsg, (url, init) =>
+        this.fetchJson(url, init, this.cfg.apiKey)
+      );
+    }
+    return true;
+  }
+
   private async deliverDual(msg: NormalizedLabMessage): Promise<void> {
     const cleanId = msg.sampleId.trim();
     const generalTarget = this.getGeneralLisTarget();
+
+    // 0. Mindray UA-600T numeric-only Sample ID (e.g. "000001") -> match today's tail sequence across LIS Umum & MCU Haji
+    if (await this.deliverUa600NumericSequence(msg, 'dual')) {
+      return;
+    }
 
     // 1. Explicit General LIS prefix (e.g. LK-261213-0002 or LK-261213-0002-DAR) -> General LIS only
     if (/^LK-/i.test(cleanId)) {
@@ -628,9 +772,13 @@ export class LisForwarder {
       if (this.cfg.mode === 'dual') {
         await this.deliverDual(msg);
       } else if (this.cfg.mode === 'mcuhaji') {
-        await this.mcuHaji.deliverMessage(this.cfg, msg, (url, init) => this.fetchJson(url, init));
+        if (!(await this.deliverUa600NumericSequence(msg, 'mcuhaji'))) {
+          await this.mcuHaji.deliverMessage(this.cfg, msg, (url, init) => this.fetchJson(url, init));
+        }
       } else if (this.cfg.mode === 'base44') {
-        await this.deliverToBase44(msg);
+        if (!(await this.deliverUa600NumericSequence(msg, 'base44'))) {
+          await this.deliverToBase44(msg);
+        }
       } else {
         if (!this.cfg.resultEndpointUrl) return;
         await this.fetchJson(this.cfg.resultEndpointUrl, {
