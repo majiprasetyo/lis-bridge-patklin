@@ -434,7 +434,7 @@ describe('LIS Bridge Unit Tests (Protocol Parsers, Builders, SQLite Store)', () 
     }
   });
 
-  it('Caretium XC-A30 driver parses positional LIS line and labeled print block to LED', () => {
+  it('Caretium XC-A30 driver parses live XC begin/end empty-barcode format, 5-column barcode format, and labeled print block to LED', () => {
     const inst: InstrumentConfig = {
       id: 'caretium-xca30-1',
       name: 'Caretium XC-A30',
@@ -442,12 +442,31 @@ describe('LIS Bridge Unit Tests (Protocol Parsers, Builders, SQLite Store)', () 
       enabled: true,
       transport: 'serial',
     };
-    const res1 = parseCaretiumXca30Block('06 001 000000000000000001 37\r\n07 002 LK-261217-0002 15\r\n', inst, mappings);
+    // Exact live payload captured from Caretium XC-A30 over COM3 @ 19200 (20-space empty barcode slot)
+    const liveRes = parseCaretiumXca30Block(
+      'XC begin\r\n3  1                      37  0.0\r\n5  2                      10  0.0\r\nXC end\r\n',
+      inst,
+      mappings
+    );
+    assert.equal(liveRes.length, 2);
+    assert.equal(liveRes[0].sampleId, '1');
+    assert.equal(liveRes[0].deviceMetadata.holeNo, '3');
+    assert.equal(liveRes[0].items[0].lisCode, 'LED');
+    assert.equal(liveRes[0].items[0].value, '37');
+    assert.equal(liveRes[0].items[0].unit, 'mm/jam');
+    assert.equal(liveRes[1].sampleId, '2');
+    assert.equal(liveRes[1].deviceMetadata.holeNo, '5');
+    assert.equal(liveRes[1].items[0].value, '10');
+
+    // 5-column with barcode + compact 4-column
+    const res1 = parseCaretiumXca30Block(
+      '06 001 000000000000000001 37\r\n07 002 LK-261217-0002 15 0.0\r\n',
+      inst,
+      mappings
+    );
     assert.equal(res1.length, 2);
     assert.equal(res1[0].sampleId, '001');
-    assert.equal(res1[0].items[0].lisCode, 'LED');
     assert.equal(res1[0].items[0].value, '37');
-    assert.equal(res1[0].items[0].unit, 'mm/jam');
     assert.equal(res1[1].sampleId, 'LK-261217-0002');
     assert.equal(res1[1].items[0].value, '15');
 

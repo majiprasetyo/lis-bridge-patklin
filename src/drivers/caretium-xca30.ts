@@ -69,31 +69,58 @@ export function parseCaretiumXca30Block(
     };
   };
 
-  // Mode 1: Single-line positional Caretium XC-A30 records (one or more lines in a block)
-  // Example: "06 001 000000000000000001 37" or "06,001,LK-261217-0001,37" or "06 001 001 37 mm/h"
+  // Mode 1: Single-line positional Caretium XC-A30 records wrapped in "XC begin" ... "XC end"
+  // Real hardware examples:
+  //   Empty barcode slot (20-space gap): "3  1                      37  0.0"  -> Hole=3, Seq/ID=1, ESR=37, Extra=0.0
+  //   With barcode (5 tokens):           "3  1  LK-261217-0001  37  0.0"      -> Hole=3, Seq=1, ID=LK-261217-0001, ESR=37, Extra=0.0
+  //   Compact 4-token (no extra col):    "06 001 000000000000000001 37"      -> Hole=06, Seq=001, ID=001, ESR=37
   const positionalResults: NormalizedLabMessage[] = [];
   for (const line of lines) {
-    const parts = line
-      .replace(/\s*(?:mm\/1?h|mm\/jam)\s*$/i, '')
-      .split(/[\s,;|\t]+/)
-      .filter(Boolean);
-    if (parts.length >= 4 && /^\d{1,2}$/.test(parts[0]) && /^\d{1,4}$/.test(parts[1])) {
-      const holeNo = parts[0];
-      const seqNo = parts[1];
-      const rawId = parts[2];
-      const esrVal = parts[3];
-      if (/^\d+(?:[.,]\d+)?$/.test(esrVal)) {
-        // Trim excessive leading zeros on 18-digit padded IDs ("000000000000000001" -> "001") while preserving short IDs
-        let normalizedId = rawId;
-        if (/^0{6,}\d+$/.test(rawId)) {
-          const num = String(Number(rawId));
-          normalizedId = num.padStart(3, '0');
-        }
-        const meta: Record<string, string> = { holeNo, seqNo };
-        if (rawId !== normalizedId) meta.rawSampleId = rawId;
-        positionalResults.push(buildMsg(normalizedId, esrVal, meta));
-      }
+    if (/^XC\s*(?:begin|end)$/i.test(line)) continue;
+    const strippedLine = line.replace(/\s*(?:mm\/1?h|mm\/jam)\s*$/i, '');
+    const parts = strippedLine.split(/[\s,;|\t]+/).filter(Boolean);
+    if (parts.length < 4 || !/^\d{1,2}$/.test(parts[0]) || !/^\d{1,4}$/.test(parts[1])) {
+      continue;
     }
+
+    const holeNo = parts[0];
+    const seqNo = parts[1];
+    let rawId: string;
+    let esrVal: string;
+    let extraCol: string | undefined;
+
+    if (parts.length >= 5 && /^\d+(?:[.,]\d+)?$/.test(parts[3])) {
+      // 5-column format: Hole Seq Barcode ESR Extra
+      rawId = parts[2];
+      esrVal = parts[3];
+      extraCol = parts[4];
+    } else if (
+      parts.length === 4 &&
+      /^\d{1,2}\s+\d{1,4}\s{6,}\d+(?:[.,]\d+)?\s+\d+(?:[.,]\d+)?$/.test(strippedLine)
+    ) {
+      // 4-token live Caretium XC-A30 format where the 20-char Barcode slot is blank spaces:
+      // "3  1                      37  0.0" -> Sample ID falls back to Seq No. ("1"), ESR is "37"
+      rawId = seqNo;
+      esrVal = parts[2];
+      extraCol = parts[3];
+    } else if (/^\d+(?:[.,]\d+)?$/.test(parts[3])) {
+      // Compact 4-column format: Hole Seq Barcode ESR
+      rawId = parts[2];
+      esrVal = parts[3];
+    } else {
+      continue;
+    }
+
+    // Trim excessive leading zeros on 18-digit padded IDs ("000000000000000001" -> "001") while preserving short IDs
+    let normalizedId = rawId;
+    if (/^0{6,}\d+$/.test(rawId)) {
+      const num = String(Number(rawId));
+      normalizedId = num.padStart(3, '0');
+    }
+    const meta: Record<string, string> = { holeNo, seqNo };
+    if (rawId !== normalizedId) meta.rawSampleId = rawId;
+    if (extraCol !== undefined) meta.extraField = extraCol;
+    positionalResults.push(buildMsg(normalizedId, esrVal, meta));
   }
   if (positionalResults.length > 0) {
     return positionalResults;
