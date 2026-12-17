@@ -181,11 +181,19 @@ function alatMatches(materialAlat: string | undefined, msg: NormalizedLabMessage
   if (!mAlat) return null;
   const instNorm = normalizeAlatName(msg.instrumentName);
   const instIdNorm = normalizeAlatName(msg.instrumentId);
-  const sameSeries =
-    (instNorm.includes('mindraybs') && /bs\d{2,4}|mindraybs/.test(mAlat)) ||
-    (instNorm.includes('mindraybc') && /bc\d{2,4}|mindraybc/.test(mAlat)) ||
-    (instNorm.includes('sysmex') && /xn\d{2,4}|sysmex/.test(mAlat));
-  return instNorm.includes(mAlat) || mAlat.includes(instNorm) || instIdNorm.includes(mAlat) || sameSeries;
+
+  const extractModel = (s: string): string | null => {
+    const m = /(?:bc|bs|xn|ua)\d{2,4}/i.exec(s);
+    return m ? m[0].toLowerCase() : null;
+  };
+  const instModel = extractModel(instNorm) || extractModel(instIdNorm);
+  const matModel = extractModel(mAlat);
+  if (instModel && matModel && instModel !== matModel) {
+    // Never cross-match different models (e.g. Mindray BC-30 vs Mindray BC-5150)
+    return false;
+  }
+  const sameModel = Boolean(instModel && matModel && instModel === matModel);
+  return instNorm.includes(mAlat) || mAlat.includes(instNorm) || instIdNorm.includes(mAlat) || sameModel;
 }
 
 export interface QcMatchResult {
