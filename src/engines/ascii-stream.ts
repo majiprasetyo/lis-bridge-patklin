@@ -94,26 +94,36 @@ export class AsciiStreamEngine {
         break;
       }
 
-      // Mode 2: Mindray UA-600/600T Table 9.2 TAB-delimited frame ending with blank CRLF line
-      // Frame layout: Header (Date/Time/SampleID) -> blank line -> test rows (contain 0x09 TAB) -> trailing blank line
+      // Mode 2: Mindray UA-600/600T Table 9.2 TAB-delimited frames:
+      // Real hardware sends: Header (Date/Time/SampleID) -> blank line -> test rows (contain 0x09 TAB) -> next Header (YYYY-MM-DD) directly (no trailing blank line).
+      // Some firmware/simulators also end each frame with a trailing blank CRLF line.
       while (rxBuffer.indexOf(STX) === -1) {
         const firstTab = rxBuffer.indexOf(0x09);
         if (firstTab === -1) break;
-        const endCrlf = rxBuffer.indexOf(Buffer.from('\r\n\r\n', 'ascii'), firstTab);
-        const endLf = rxBuffer.indexOf(Buffer.from('\n\n', 'ascii'), firstTab);
+
+        // latin1 gives exact 1:1 byte-offset mapping with Buffer
+        const afterTab = rxBuffer.subarray(firstTab).toString('latin1');
+        const nextDateMatch = /\r?\n(?=\d{4}[-/]\d{2}[-/]\d{2}\r?\n)/.exec(afterTab);
+        const blankMatch = /\r\n\r\n|\n\n/.exec(afterTab);
+
+        const nextDateIdx = nextDateMatch ? firstTab + nextDateMatch.index : -1;
+        const blankIdx = blankMatch ? firstTab + blankMatch.index : -1;
+
         let splitIdx = -1;
-        let delimLen = 0;
-        if (endCrlf !== -1 && (endLf === -1 || endCrlf <= endLf)) {
-          splitIdx = endCrlf;
-          delimLen = 4;
-        } else if (endLf !== -1) {
-          splitIdx = endLf;
-          delimLen = 2;
+        let skipLen = 0;
+        if (nextDateIdx !== -1 && (blankIdx === -1 || nextDateIdx < blankIdx)) {
+          // Back-to-back UA-600T records: split right before the next record's YYYY-MM-DD line
+          splitIdx = nextDateIdx;
+          skipLen = nextDateMatch![0].length;
+        } else if (blankIdx !== -1) {
+          // Single or simulator record terminated by trailing blank line (before any next date)
+          splitIdx = blankIdx;
+          skipLen = blankMatch![0].length;
         }
         if (splitIdx === -1) break;
 
         const block = rxBuffer.subarray(0, splitIdx);
-        rxBuffer = rxBuffer.subarray(splitIdx + delimLen);
+        rxBuffer = rxBuffer.subarray(splitIdx + skipLen);
         if (idleTimer) {
           clearTimeout(idleTimer);
           idleTimer = null;

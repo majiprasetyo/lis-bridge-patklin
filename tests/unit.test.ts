@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import net from 'node:net';
 import { describe, it } from 'node:test';
 import { loadTestMappings } from '../src/config.ts';
 import { BridgeStore } from '../src/db/store.ts';
@@ -13,6 +14,7 @@ import {
 import { parseMindrayUa600Block } from '../src/drivers/mindray-ua600.ts';
 import { parseSdBiosensorF200Message } from '../src/drivers/sdbiosensor-f200.ts';
 import { parseSysmexXn330Message } from '../src/drivers/sysmex-xn330.ts';
+import { AsciiStreamEngine } from '../src/engines/ascii-stream.ts';
 import { buildAstmFrame, calculateAstmChecksum } from '../src/engines/astm.ts';
 import { buildHl7Ack, parseHl7Message } from '../src/engines/hl7-mllp.ts';
 import type { InstrumentConfig } from '../src/types.ts';
@@ -369,5 +371,65 @@ describe('LIS Bridge Unit Tests (Protocol Parsers, Builders, SQLite Store)', () 
     assert.equal(parsedOrr.segments.find((s) => s.name === 'ORC')?.fields[2], 'LAB-BC30-99');
     assert.equal(parsedOrr.segments.find((s) => s.name === 'OBR')?.fields[2], 'LAB-BC30-99');
     assert.equal(parsedOrr.segments.find((s) => s.name === 'OBR')?.fields[24], 'HM');
+  });
+
+  it('AsciiStreamEngine splits back-to-back Mindray UA-600T COM3 batch records without losing Sample ID headers', async () => {
+    const inst: InstrumentConfig = {
+      id: 'mindray-ua600-1',
+      name: 'Mindray UA-600T',
+      driver: 'mindray-ua600',
+      enabled: true,
+      transport: 'tcp-server',
+    };
+    const blocks: string[] = [];
+    const port = 15309;
+    const engine = new AsciiStreamEngine({
+      instrumentId: inst.id,
+      transport: 'tcp-server',
+      host: '127.0.0.1',
+      port,
+      idleTimeoutMs: 120,
+      onBlock: (raw) => {
+        blocks.push(raw);
+      },
+    });
+    await engine.start();
+
+    try {
+      // Exact live byte pattern captured from Mindray UA-600T over COM3 (no blank line between records, blank line only between header and LEU..VC)
+      const streamPayload = [
+        '2026-12-17\r\n11:06:05\r\n000001\r\n\r\nLEU\tNeg.       \r\nNIT\tNeg.       \r\nURO\tNorm.      \r\nPRO\t300 mg/dL  \r\nPH\t5.0        \r\nBLD\t0.2 mg/dL  \r\nSG\t1.005      \r\nKET\tNeg.       \r\nBIL\tNeg.       \r\nGLU\t250 mg/dL  \r\nVC\tNeg.       \r\n',
+        '2026-12-17\r\n11:06:11\r\n000002\r\n\r\nLEU\tNeg.       \r\nNIT\tNeg.       \r\nURO\tNorm.      \r\nPRO\tNeg.       \r\nPH\t6.5        \r\nBLD\t1 mg/dL    \r\nSG\t1.005      \r\nKET\tNeg.       \r\nBIL\tNeg.       \r\nGLU\tNeg.       \r\nVC\tNeg.       \r\n',
+        '2026-12-17\r\n11:32:02\r\n000003\r\n\r\nLEU\tNeg.       \r\nNIT\tNeg.       \r\nURO\tNorm.      \r\nPRO\tNeg.       \r\nPH\t7.0        \r\nBLD\tNeg.       \r\nSG\t1.010      \r\nKET\tNeg.       \r\nBIL\tNeg.       \r\nGLU\tNeg.       \r\nVC\tNeg.       \r\n',
+      ].join('');
+
+      await new Promise<void>((resolve, reject) => {
+        const client = net.createConnection({ host: '127.0.0.1', port }, () => {
+          // Send in small 16-byte chunks like USB-Serial COM3
+          const buf = Buffer.from(streamPayload, 'ascii');
+          for (let off = 0; off < buf.length; off += 16) {
+            client.write(buf.subarray(off, off + 16));
+          }
+          setTimeout(() => {
+            client.end();
+            resolve();
+          }, 260);
+        });
+        client.on('error', reject);
+      });
+
+      assert.equal(blocks.length, 3);
+      const parsed = blocks.map((b) => parseMindrayUa600Block(b, inst, mappings));
+      assert.deepEqual(
+        parsed.map((p) => [p?.sampleId, p?.items.length, p?.deviceMetadata.measuredAt]),
+        [
+          ['000001', 11, '2026-12-17 11:06:05'],
+          ['000002', 11, '2026-12-17 11:06:11'],
+          ['000003', 11, '2026-12-17 11:32:02'],
+        ]
+      );
+    } finally {
+      await engine.stop();
+    }
   });
 });
