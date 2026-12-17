@@ -39,6 +39,41 @@ interface Base44Specimen {
   no_lab: string;
   barcode: string;
   jenis_spesimen?: string;
+  created_date?: string;
+}
+
+/**
+ * Barcode label ringkas dari LIS Umum (label 50x25 mm, Code 128 tebal):
+ *  - "261217000201"  : no. lab LK-261217-0002 + nomor tabung 01 (urutan pembuatan spesimen)
+ *  - "2612170002DAR" : no. lab + kode tabung -> LK-261217-0002-DAR
+ *  - "2612170002"    : no. lab saja -> LK-261217-0002
+ * Mengembalikan null bila bukan format tersebut (atau tanggal tidak sah).
+ */
+export function parseCompactLisSampleId(sampleId: string): { noLab: string; tube?: number; barcode?: string } | null {
+  const id = sampleId.trim().toUpperCase();
+  const m = /^(\d{6})(\d{4})(\d{2}|[A-Z][A-Z0-9-]*)?$/.exec(id);
+  if (!m) return null;
+  const month = Number(m[1].slice(2, 4));
+  const day = Number(m[1].slice(4, 6));
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const noLab = `LK-${m[1]}-${m[2]}`;
+  const rest = m[3];
+  if (!rest) return { noLab };
+  if (/^\d{2}$/.test(rest)) {
+    const tube = Number(rest);
+    return tube > 0 ? { noLab, tube } : null;
+  }
+  return { noLab, barcode: `${noLab}-${rest.replace(/^-/, '')}` };
+}
+
+/** Urutan tabung dalam order: created_date, lalu barcode (sama persis dengan LIS Umum). */
+export function compareSpecimenOrder(a: Base44Specimen, b: Base44Specimen): number {
+  const wa = String(a.created_date || '~');
+  const wb = String(b.created_date || '~');
+  if (wa !== wb) return wa < wb ? -1 : 1;
+  const ba = String(a.barcode || '');
+  const bb = String(b.barcode || '');
+  return ba < bb ? -1 : ba > bb ? 1 : 0;
 }
 
 interface Base44Order {
@@ -251,6 +286,32 @@ export class LisForwarder {
     };
   }
 
+  private async findBase44OrderByCompactId(
+    compact: { noLab: string; tube?: number; barcode?: string },
+    target: GeneralLisTargetConfig
+  ): Promise<{ order: Base44Order; specimen?: Base44Specimen } | null> {
+    if (compact.barcode) {
+      return this.findBase44OrderBySampleId(compact.barcode, target, false);
+    }
+    const ordRes = await this.fetchJson(
+      this.base44Url('Order', undefined, { no_lab: compact.noLab }, target.apiBaseUrl),
+      { method: 'GET' },
+      target.apiKey
+    );
+    const order = extractList<Base44Order>(ordRes.json)[0];
+    if (!order?.id) return null;
+    if (!compact.tube) return { order };
+
+    const specRes = await this.fetchJson(
+      this.base44Url('Specimen', undefined, { order_id: order.id }, target.apiBaseUrl, 200),
+      { method: 'GET' },
+      target.apiKey
+    );
+    const specimens = extractList<Base44Specimen>(specRes.json).sort(compareSpecimenOrder);
+    const specimen = specimens[compact.tube - 1];
+    return specimen ? { order, specimen } : { order };
+  }
+
   private async findBase44OrderBySampleId(
     sampleId: string,
     target: GeneralLisTargetConfig = this.getGeneralLisTarget(),
@@ -289,6 +350,13 @@ export class LisForwarder {
     const orders = extractList<Base44Order>(ordListRes.json);
     if (orders.length > 0) {
       return { order: orders[0] };
+    }
+
+    // 2b. Barcode label ringkas LIS Umum (261217000201 / 2612170002DAR / 2612170002)
+    const compact = parseCompactLisSampleId(cleanId);
+    if (compact) {
+      const viaCompact = await this.findBase44OrderByCompactId(compact, target);
+      if (viaCompact) return viaCompact;
     }
 
     // 3. Safe name fallback for general LIS orders (when operator types patient name without barcode scanner)
@@ -753,6 +821,18 @@ export class LisForwarder {
     if (/^(MCU|PM)-/i.test(cleanId)) {
       await this.mcuHaji.deliverMessage(this.cfg, msg, (url, init) => this.fetchJson(url, init, this.cfg.apiKey));
       return;
+    }
+
+    // 2b. Barcode label ringkas LIS Umum (mis. 261217000201) -> LIS Umum
+    //     Bila tidak ditemukan di LIS Umum, lanjut ke jalur lama di bawah (tanpa mengubah perilaku lama).
+    if (generalTarget.apiBaseUrl && parseCompactLisSampleId(cleanId)) {
+      try {
+        await this.deliverToBase44(msg, generalTarget, false);
+        return;
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        if (!/tidak ditemukan/i.test(errMsg)) throw err;
+      }
     }
 
     // 3. Unprefixed manual Sample ID (e.g. "HERI WURYANTO 003" or "SYAKIRA H" or "M AJI PRASETYO 002"):
