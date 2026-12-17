@@ -908,9 +908,12 @@ test('Mindray UA-600T numeric Sample ID (000001) safely matches today tail seque
     store.saveLabResult(mkUrineMsg('000002', '6.5'), false);
     // 3. "000003" -> collides between LK-261217-0003 and MCU-1448-1712-003 -> must FAIL safely!
     const ambig = store.saveLabResult(mkUrineMsg('000003', '7.0'), false);
-    // 4. Prefix override "100003" -> LIS Umum LK-261217-0003, "200003" -> MCU Haji MCU-1448-1712-003
-    store.saveLabResult(mkUrineMsg('100003', '5.5'), false);
-    store.saveLabResult(mkUrineMsg('200003', '7.5'), false);
+    // 4. Lab digit-length convention: 2 digits ("03") -> LIS Umum only, 3 digits ("003") -> MCU Haji only (zero collision!)
+    store.saveLabResult(mkUrineMsg('03', '5.5'), false);
+    store.saveLabResult(mkUrineMsg('003', '7.5'), false);
+    // 5. Also verify 6-digit prefix fallback ("100003" -> LIS Umum, "200003" -> MCU Haji)
+    store.saveLabResult(mkUrineMsg('100003', '5.0'), false);
+    store.saveLabResult(mkUrineMsg('200003', '8.0'), false);
 
     await forwarder.flushOnce();
 
@@ -919,6 +922,7 @@ test('Mindray UA-600T numeric Sample ID (000001) safely matches today tail seque
       [
         ['LK-261217-0001', '6.0'],
         ['LK-261217-0003', '5.5'],
+        ['LK-261217-0003', '5.0'],
       ]
     );
     assert.deepEqual(
@@ -926,6 +930,7 @@ test('Mindray UA-600T numeric Sample ID (000001) safely matches today tail seque
       [
         ['MCU-1448-1712-002', '6,5'],
         ['MCU-1448-1712-003', '7,5'],
+        ['MCU-1448-1712-003', '8,0'],
       ]
     );
 

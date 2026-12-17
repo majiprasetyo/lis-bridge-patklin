@@ -580,7 +580,16 @@ export class LisForwarder {
     if (!/^\d{1,6}$/.test(clean)) return null;
     const rawNum = Number(clean);
     if (!Number.isFinite(rawNum) || rawNum <= 0) return null;
-    // Optional 6-digit prefix convention when both LIS Umum & MCU Haji run Urine on the same day:
+    // Lab convention on Mindray UA-600T:
+    // - 2 digits (e.g. "01".."99") -> LIS Umum (LK-YYMMDD-0001)
+    // - 3 digits (e.g. "001".."999") -> MCU Haji (MCU-1448-DDMM-001)
+    if (clean.length === 2) {
+      return { seqNum: rawNum, targetHint: 'general' };
+    }
+    if (clean.length === 3) {
+      return { seqNum: rawNum, targetHint: 'mcuhaji' };
+    }
+    // Optional 6-digit prefix convention when UA-600T auto-pads to 6 digits:
     // 100001..109999 -> LIS Umum (LK-...-0001), 200001..209999 -> MCU Haji (MCU-...-001)
     if (clean.length === 6 && clean.startsWith('10') && rawNum > 100000) {
       return { seqNum: rawNum - 100000, targetHint: 'general' };
