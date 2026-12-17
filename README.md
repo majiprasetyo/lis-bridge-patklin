@@ -98,6 +98,16 @@ Aplikasi ini sudah mendukung **mode native Base44 (`"mode": "base44"`)** yang la
 4. Memperbarui status `OrderItem` & `Order` menjadi `diperiksa`, agar analis/dokter Patklin tinggal melakukan verifikasi & validasi di UI LIS Base44.
 5. Khusus **DiaSys respons®910 (IDEE Host Query)**: bridge otomatis membaca `Specimen`/`Order`/`OrderItem` berstatus `menunggu` dari Base44 lalu mengirim order tes balik ke alat lewat ASTM.
 
+### QC otomatis ke Bahan QC (`forwardQcResults: true`)
+Hasil QC dari alat dicatat sebagai run QC pada **Bahan QC** yang kode tes, level dan nomor lotnya sama.
+- Bila alat mengirim nomor lot (Mindray BS-240: kolom lot di menu QC alat), hanya Bahan QC dengan lot itu yang dipakai.
+  Lot lama tidak dipakai lagi, karena mean/SD-nya berbeda.
+- **Lot baru belum terdaftar?** Bridge mendaftarkannya otomatis (status *baseline*) dengan mean/SD target yang
+  diisikan di alat, nama bahan dari nama kontrol (mis. `CCM Lv1`), dan alat = nama alat di bridge. Periksa dan
+  lengkapi isiannya di menu Bahan QC. Matikan dengan `"autoCreateQcMaterial": false` di `lis`.
+- Bila tetap gagal, pesan di dashboard menyebut sebabnya per tes (lot belum terdaftar, level belum ada,
+  isian Alat tidak cocok, atau Bahan QC ganda).
+
 ---
 
 ## Custom AI Agent Skill

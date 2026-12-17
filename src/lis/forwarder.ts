@@ -238,12 +238,16 @@ export class LisForwarder {
 
   private getGeneralLisTarget(): GeneralLisTargetConfig {
     if (this.cfg.mode === 'dual' && this.cfg.generalLis?.apiBaseUrl) {
-      return this.cfg.generalLis;
+      return {
+        autoCreateQcMaterial: this.cfg.autoCreateQcMaterial,
+        ...this.cfg.generalLis,
+      };
     }
     return {
       apiBaseUrl: this.cfg.base44ApiBaseUrl ?? '',
       apiKey: this.cfg.apiKey,
       bridgeOperatorEmail: this.cfg.bridgeOperatorEmail,
+      autoCreateQcMaterial: this.cfg.autoCreateQcMaterial,
     };
   }
 

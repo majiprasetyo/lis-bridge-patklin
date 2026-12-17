@@ -32,6 +32,8 @@ export interface GeneralLisTargetConfig {
   apiBaseUrl: string;
   apiKey: string;
   bridgeOperatorEmail?: string;
+  /** Register a new control lot automatically from the analyzer's target mean/SD (default true). */
+  autoCreateQcMaterial?: boolean;
 }
 
 export interface LisConfig {
@@ -47,6 +49,8 @@ export interface LisConfig {
   retryIntervalMs: number;
   maxRetries: number;
   forwardQcResults: boolean;
+  /** Register a new control lot automatically from the analyzer's target mean/SD (default true). */
+  autoCreateQcMaterial?: boolean;
 }
 
 export interface WebConfig {

@@ -20,6 +20,7 @@ export interface GeneralLisQcMaterial {
   sd_lab?: number | null;
   status_lot?: 'baseline' | 'aktif' | 'selesai' | string;
   is_deleted?: boolean;
+  created_date?: string;
 }
 
 export interface GeneralLisQcRun {
@@ -157,10 +158,145 @@ function normalizeAlatName(s?: string): string {
   return (s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '');
 }
 
+/** Lot comparison ignores case, spaces/dashes and leading zeros ("059326005" == "59326005" == "0593-26005"). */
+export function normalizeLot(s?: string): string {
+  return (s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^0+(?=.)/, '');
+}
+
+function lotMatches(materialLot: string | undefined, qcLot: string | undefined, sampleId: string | undefined): boolean {
+  const mLot = normalizeLot(materialLot);
+  if (!mLot) return false;
+  const lot = normalizeLot(qcLot);
+  const sid = normalizeLot(sampleId);
+  return (
+    mLot === lot ||
+    (lot.length > 0 && lot.includes(mLot)) ||
+    (lot.length >= 4 && mLot.includes(lot)) ||
+    (sid.length > 0 && sid.includes(mLot))
+  );
+}
+
+function alatMatches(materialAlat: string | undefined, msg: NormalizedLabMessage): boolean | null {
+  const mAlat = normalizeAlatName(materialAlat);
+  if (!mAlat) return null;
+  const instNorm = normalizeAlatName(msg.instrumentName);
+  const instIdNorm = normalizeAlatName(msg.instrumentId);
+  const sameSeries =
+    (instNorm.includes('mindraybs') && /bs\d{2,4}|mindraybs/.test(mAlat)) ||
+    (instNorm.includes('mindraybc') && /bc\d{2,4}|mindraybc/.test(mAlat)) ||
+    (instNorm.includes('sysmex') && /xn\d{2,4}|sysmex/.test(mAlat));
+  return instNorm.includes(mAlat) || mAlat.includes(instNorm) || instIdNorm.includes(mAlat) || sameSeries;
+}
+
+export interface QcMatchResult {
+  material: GeneralLisQcMaterial | null;
+  /** Why no material was chosen (Indonesian, shown in the bridge dashboard). */
+  reason?: string;
+  /** True when the analyzer reported a lot that no Bahan QC for this test/level carries yet. */
+  lotNotRegistered?: boolean;
+}
+
 /**
  * Matches an analyzer QC item to an active `QcMaterial` in `lis.labkespurwakarta.com`.
- * Requires exact `test_kode` match and (when known) exact `level` match; prefers exact lot + analyzer match.
+ * Requires exact `test_kode` match and (when known) exact `level` match.
+ * When the analyzer reports a lot number, only Bahan QC with that lot is accepted: evaluating against
+ * another lot would use the wrong mean/SD.
  */
+export function matchQcMaterialDetailed(
+  materials: GeneralLisQcMaterial[],
+  item: NormalizedResultItem,
+  msg: NormalizedLabMessage,
+  qcLevel?: '1' | '2' | '3',
+  qcLot?: string
+): QcMatchResult {
+  const itemCodes = new Set<string>(
+    [item.lisCode, item.rawCode, ...(item.lisCodeAliases ?? [])]
+      .map((c) => (c ?? '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  const kode = item.lisCode;
+
+  const sameTest = materials.filter(
+    (m) => !m.is_deleted && itemCodes.has((m.test_kode ?? '').trim().toUpperCase())
+  );
+  const active = sameTest.filter((m) => m.status_lot !== 'selesai');
+  if (active.length === 0) {
+    return {
+      material: null,
+      lotNotRegistered: true,
+      reason:
+        sameTest.length > 0
+          ? `${kode}: semua Bahan QC untuk tes ini berstatus selesai`
+          : `${kode}: belum ada Bahan QC untuk kode tes ini`,
+    };
+  }
+
+  const levelFiltered = qcLevel
+    ? active.filter((m) => String(m.level ?? '').trim() === qcLevel)
+    : active;
+  if (levelFiltered.length === 0) {
+    return {
+      material: null,
+      lotNotRegistered: true,
+      reason: `${kode}: belum ada Bahan QC level ${qcLevel}`,
+    };
+  }
+
+  // Only the control lot reported by the analyzer counts (lotNo can be a reagent lot on other drivers).
+  const explicitLot = (msg.deviceMetadata.qcLot || '').trim();
+  const lotHits = levelFiltered.filter((m) => lotMatches(m.lot, qcLot, msg.sampleId));
+  let pool = levelFiltered;
+  if (lotHits.length > 0) {
+    pool = lotHits;
+  } else if (explicitLot) {
+    return {
+      material: null,
+      lotNotRegistered: true,
+      reason: `${kode}: lot ${explicitLot} level ${qcLevel ?? '?'} belum terdaftar (lot terdaftar: ${[
+        ...new Set(levelFiltered.map((m) => m.lot).filter(Boolean)),
+      ].join(', ') || '-'})`,
+    };
+  }
+
+  const scored = pool.map((m) => {
+    let score = lotHits.includes(m) ? 100 : 0;
+    const alat = alatMatches(m.alat, msg);
+    if (alat === true) score += 30;
+    else if (alat === false) score -= 50;
+    if (m.status_lot === 'aktif') score += 5;
+    return { material: m, score };
+  });
+  scored.sort((a, b) => b.score - a.score);
+
+  if (scored[0].score < 0) {
+    return {
+      material: null,
+      reason: `${kode}: isian Alat di Bahan QC ("${scored[0].material.alat}") tidak cocok dengan ${msg.instrumentName}`,
+    };
+  }
+
+  const top = scored.filter((s) => s.score === scored[0].score);
+  if (top.length > 1) {
+    // Duplicate entries of the very same lot are the same control: take the newest instead of failing.
+    const lots = new Set(top.map((s) => normalizeLot(s.material.lot)));
+    if (lots.size === 1 && lotHits.length > 0) {
+      const newest = [...top].sort((a, b) =>
+        String(b.material.created_date ?? '').localeCompare(String(a.material.created_date ?? ''))
+      )[0];
+      return { material: newest.material };
+    }
+    return {
+      material: null,
+      reason: `${kode}: ${top.length} Bahan QC sama-sama cocok (lot ${top
+        .map((s) => s.material.lot || '-')
+        .join(', ')}); isi nomor lot di alat atau hapus yang ganda`,
+    };
+  }
+
+  return { material: scored[0].material };
+}
+
+/** Backwards-compatible wrapper returning only the material. */
 export function matchQcMaterial(
   materials: GeneralLisQcMaterial[],
   item: NormalizedResultItem,
@@ -168,62 +304,7 @@ export function matchQcMaterial(
   qcLevel?: '1' | '2' | '3',
   qcLot?: string
 ): GeneralLisQcMaterial | null {
-  const itemCodes = new Set<string>(
-    [item.lisCode, item.rawCode, ...(item.lisCodeAliases ?? [])]
-      .map((c) => c.trim().toUpperCase())
-      .filter(Boolean)
-  );
-
-  const active = materials.filter(
-    (m) =>
-      !m.is_deleted &&
-      m.status_lot !== 'selesai' &&
-      itemCodes.has((m.test_kode ?? '').trim().toUpperCase())
-  );
-  if (active.length === 0) return null;
-
-  const levelFiltered = qcLevel
-    ? active.filter((m) => String(m.level ?? '').trim() === qcLevel)
-    : active;
-  if (levelFiltered.length === 0) return null;
-
-  const lotNorm = (qcLot ?? '').trim().toUpperCase();
-  const sidUpper = (msg.sampleId ?? '').trim().toUpperCase();
-  const instNorm = normalizeAlatName(msg.instrumentName);
-  const instIdNorm = normalizeAlatName(msg.instrumentId);
-
-  const scored = levelFiltered.map((m) => {
-    let score = 0;
-    const mLot = (m.lot ?? '').trim().toUpperCase();
-    if (mLot && (mLot === lotNorm || (lotNorm && lotNorm.includes(mLot)) || (sidUpper && sidUpper.includes(mLot)))) {
-      score += 100;
-    }
-    const mAlat = normalizeAlatName(m.alat);
-    if (mAlat) {
-      const sameSeries =
-        (instNorm.includes('mindraybs') && /bs\d{2,4}|mindraybs/.test(mAlat)) ||
-        (instNorm.includes('mindraybc') && /bc\d{2,4}|mindraybc/.test(mAlat)) ||
-        (instNorm.includes('sysmex') && /xn\d{2,4}|sysmex/.test(mAlat));
-      if (instNorm.includes(mAlat) || mAlat.includes(instNorm) || instIdNorm.includes(mAlat) || sameSeries) {
-        score += 30;
-      } else {
-        // Explicit mismatch with a different analyzer model (e.g. Sysmex vs Mindray)
-        score -= 50;
-      }
-    }
-    if (m.status_lot === 'aktif') score += 5;
-    return { material: m, score };
-  });
-
-  scored.sort((a, b) => b.score - a.score);
-  if (scored[0].score < 0) return null;
-
-  // If multiple materials tie at the top without a clear lot/analyzer winner, avoid guessing the wrong lot/level
-  if (scored.length > 1 && scored[0].score === scored[1].score) {
-    return null;
-  }
-
-  return scored[0].material;
+  return matchQcMaterialDetailed(materials, item, msg, qcLevel, qcLot).material;
 }
 
 /**
@@ -310,6 +391,55 @@ function buildEntityUrl(baseUrl: string, entity: string, id?: string, query?: Re
   return url;
 }
 
+function toIsoDate(raw?: string): string | null {
+  const s = (raw ?? '').trim();
+  const m = /^(\d{4})-?(\d{2})-?(\d{2})/.exec(s);
+  if (!m) return null;
+  const [, y, mo, d] = m;
+  if (Number(mo) < 1 || Number(mo) > 12 || Number(d) < 1 || Number(d) > 31) return null;
+  return `${y}-${mo}-${d}`;
+}
+
+/**
+ * Builds a baseline Bahan QC from the target mean/SD the analyzer sends with its QC result
+ * (Mindray BS: OBR-18/19). Used only when the reported lot is not registered yet, so a new
+ * control lot starts collecting runs immediately. Mean/SD come from the same insert the analyst
+ * typed into the analyzer; they can be corrected later in Bahan QC.
+ */
+export function buildAutoQcMaterial(
+  msg: NormalizedLabMessage,
+  item: NormalizedResultItem,
+  qcLevel: '1' | '2' | '3' | undefined,
+  value: number
+): { material?: Omit<GeneralLisQcMaterial, 'id'>; reason?: string } {
+  const lot = (msg.deviceMetadata.qcLot || '').trim();
+  const mean = Number((msg.deviceMetadata.qcTargetMean ?? '').replace(',', '.'));
+  const sd = Number((msg.deviceMetadata.qcTargetSd ?? '').replace(',', '.'));
+  if (!lot) return { reason: 'alat tidak mengirim nomor lot, daftarkan manual' };
+  if (!qcLevel) return { reason: 'level kontrol tidak terbaca, daftarkan manual' };
+  if (item.unmapped) return { reason: `kode ${item.rawCode} belum ada di test-mappings.json` };
+  if (!(mean > 0) || !(sd > 0)) return { reason: 'alat tidak mengirim mean/SD target, daftarkan manual' };
+  // Guard against unit mismatch between the analyzer's target and the converted result.
+  if (Math.abs((value - mean) / sd) > 6) {
+    return { reason: `nilai ${value} jauh dari target alat ${mean} ± ${sd} (cek satuan), daftarkan manual` };
+  }
+  const nama = (msg.deviceMetadata.qcControlName || '').trim() || 'Kontrol QC';
+  return {
+    material: {
+      nama_bahan: nama,
+      produsen: '',
+      level: qcLevel,
+      lot,
+      tgl_kedaluwarsa: toIsoDate(msg.deviceMetadata.qcExpDate) ?? undefined,
+      test_kode: item.lisCode,
+      alat: msg.instrumentName,
+      mean_target: roundTo(mean, 4),
+      sd_target: roundTo(sd, 4),
+      status_lot: 'baseline',
+    },
+  };
+}
+
 export async function deliverQcToGeneralLis(
   msg: NormalizedLabMessage,
   target: GeneralLisTargetConfig,
@@ -346,12 +476,38 @@ export async function deliverQcToGeneralLis(
   const todayRuns = extractList<GeneralLisQcRun>(todayRunsRes.json);
 
   let writtenCount = 0;
+  const reasons: string[] = [];
   for (const item of msg.items) {
     if (item.valueType === 'graphic' || item.valueType === 'flag') continue;
     const parsedVal = parseAnalyzerValue(item.value);
     if (parsedVal.invalidMarker || parsedVal.numeric === null) continue;
 
-    const material = matchQcMaterial(materials, item, msg, qcLevel, qcLot);
+    const match = matchQcMaterialDetailed(materials, item, msg, qcLevel, qcLot);
+    let material = match.material;
+    if (!material && match.lotNotRegistered && target.autoCreateQcMaterial !== false) {
+      const draft = buildAutoQcMaterial(msg, item, qcLevel, parsedVal.numeric);
+      if (draft.material) {
+        try {
+          const createdMat = await fetchJson(buildEntityUrl(target.apiBaseUrl, 'QcMaterial'), {
+            method: 'POST',
+            body: draft.material,
+          });
+          const createdObj = (createdMat.json ?? {}) as Partial<GeneralLisQcMaterial>;
+          if (createdObj.id) {
+            material = { ...draft.material, ...createdObj, id: createdObj.id };
+            materials.push(material);
+          } else {
+            reasons.push(`${item.lisCode}: gagal mendaftarkan Bahan QC otomatis (HTTP ${createdMat.status})`);
+          }
+        } catch (err) {
+          reasons.push(`${item.lisCode}: gagal mendaftarkan Bahan QC otomatis (${(err as Error).message})`);
+        }
+      } else if (draft.reason) {
+        reasons.push(`${match.reason}; ${draft.reason}`);
+      }
+    } else if (!material && match.reason) {
+      reasons.push(match.reason);
+    }
     if (!material) continue;
 
     // Fetch latest previous run for this QcMaterial to evaluate cross-day 2-2s
@@ -434,8 +590,9 @@ export async function deliverQcToGeneralLis(
   }
 
   if (writtenCount === 0) {
+    const sebab = reasons.length > 0 ? ` Sebab: ${reasons.join(' | ')}.` : '';
     throw new Error(
-      `QC '${msg.sampleId}' (Alat: ${msg.instrumentName}, Level: ${qcLevel ?? '?'}, Lot: ${qcLot ?? '-'}) belum cocok dengan Bahan QC aktif di ${target.apiBaseUrl.replace(/\/api\/entities$/, '')}/bahan-qc`
+      `QC '${msg.sampleId}' (Alat: ${msg.instrumentName}, Level: ${qcLevel ?? '?'}, Lot: ${qcLot ?? '-'}) belum cocok dengan Bahan QC aktif di ${target.apiBaseUrl.replace(/\/api\/entities$/, '')}/bahan-qc.${sebab}`
     );
   }
 
