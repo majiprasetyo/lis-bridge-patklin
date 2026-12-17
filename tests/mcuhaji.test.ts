@@ -805,12 +805,18 @@ test('Mindray UA-600T numeric Sample ID (000001) safely matches today tail seque
       return res.end('[]');
     }
     if (req.method === 'GET' && url.pathname === '/api/entities/MasterTest') {
-      return res.end(JSON.stringify([{ id: 'mt-u-ph', kode: 'URI-006', name: 'pH', category: 'Urine Lengkap' }]));
+      return res.end(
+        JSON.stringify([
+          { id: 'mt-u-ph', kode: 'URI-006', name: 'pH', category: 'Urine Lengkap' },
+          { id: 'mt-led', kode: 'HEM-012', name: 'LED', unit: 'mm/jam', category: 'Hematologi' },
+        ])
+      );
     }
     if (req.method === 'GET' && url.pathname === '/api/entities/MCUPemeriksaanItem') {
       return res.end(
         JSON.stringify([
           { id: `mi-${q.pendaftaran_id}-ph`, pendaftaran_id: q.pendaftaran_id, test_id: 'mt-u-ph', kode: 'URI-006', nama: 'pH', status: 'Belum' },
+          { id: `mi-${q.pendaftaran_id}-led`, pendaftaran_id: q.pendaftaran_id, test_id: 'mt-led', kode: 'HEM-012', nama: 'LED', status: 'Belum' },
         ])
       );
     }
@@ -849,7 +855,13 @@ test('Mindray UA-600T numeric Sample ID (000001) safely matches today tail seque
     }
     if (req.method === 'GET' && url.pathname === '/api/entities/OrderItem') {
       if (q.order_id === 'o-1' || q.order_id === 'o-3') {
-        return res.end(JSON.stringify([{ id: `oi-${q.order_id}-ph`, order_id: q.order_id, no_lab: q.order_id === 'o-1' ? 'LK-261217-0001' : 'LK-261217-0003', test_kode: 'U-PH', test_nama: 'pH Urine', status: 'menunggu' }]));
+        const noLab = q.order_id === 'o-1' ? 'LK-261217-0001' : 'LK-261217-0003';
+        return res.end(
+          JSON.stringify([
+            { id: `oi-${q.order_id}-ph`, order_id: q.order_id, no_lab: noLab, test_kode: 'U-PH', test_nama: 'pH Urine', status: 'menunggu' },
+            { id: `oi-${q.order_id}-led`, order_id: q.order_id, no_lab: noLab, test_kode: 'LED', test_nama: 'Laju Endap Darah', status: 'menunggu' },
+          ])
+        );
       }
       if (q.order_id === 'o-2') {
         return res.end(JSON.stringify([{ id: 'oi-o2-hb', order_id: 'o-2', no_lab: 'LK-261217-0002', test_kode: 'HB', test_nama: 'Hemoglobin', status: 'menunggu' }]));
@@ -915,22 +927,41 @@ test('Mindray UA-600T numeric Sample ID (000001) safely matches today tail seque
     store.saveLabResult(mkUrineMsg('100003', '5.0'), false);
     store.saveLabResult(mkUrineMsg('200003', '8.0'), false);
 
+    // 6. Caretium XC-A30 numeric Sample ID: "01" (2-digit) -> LIS Umum LED, "002" (3-digit) -> MCU Haji HEM-012
+    const mkLedMsg = (sampleId: string, led: string): NormalizedLabMessage => ({
+      instrumentId: 'caretium-xca30-1',
+      instrumentName: 'Caretium XC-A30',
+      driver: 'caretium-xca30',
+      protocol: 'ASCII-STREAM',
+      receivedAt: '2026-12-17T04:00:00.000Z',
+      sampleId,
+      sampleType: 'WHOLE_BLOOD',
+      isQc: false,
+      comments: [],
+      deviceMetadata: { measuredAt: '2026-12-17 11:00:00', holeNo: '3' },
+      items: [{ rawCode: 'ESR', lisCode: 'LED', name: 'Laju Endap Darah', value: led, unit: 'mm/jam', valueType: 'numeric', unmapped: false }],
+    });
+    store.saveLabResult(mkLedMsg('01', '37'), false);
+    store.saveLabResult(mkLedMsg('002', '10'), false);
+
     await forwarder.flushOnce();
 
     assert.deepEqual(
-      genPosted.map((r) => [r.no_lab, r.nilai_teks]),
+      genPosted.map((r) => [r.no_lab, r.test_kode, r.nilai_teks]),
       [
-        ['LK-261217-0001', '6.0'],
-        ['LK-261217-0003', '5.5'],
-        ['LK-261217-0003', '5.0'],
+        ['LK-261217-0001', 'U-PH', '6.0'],
+        ['LK-261217-0003', 'U-PH', '5.5'],
+        ['LK-261217-0003', 'U-PH', '5.0'],
+        ['LK-261217-0001', 'LED', '37'],
       ]
     );
     assert.deepEqual(
-      mcuPosted.map((r) => [r.registration_number, r.result_value]),
+      mcuPosted.map((r) => [r.registration_number, r.test_name, r.result_value]),
       [
-        ['MCU-1448-1712-002', '6,5'],
-        ['MCU-1448-1712-003', '7,5'],
-        ['MCU-1448-1712-003', '8,0'],
+        ['MCU-1448-1712-002', 'pH', '6,5'],
+        ['MCU-1448-1712-003', 'pH', '7,5'],
+        ['MCU-1448-1712-003', 'pH', '8,0'],
+        ['MCU-1448-1712-002', 'LED', '10'],
       ]
     );
 

@@ -607,17 +607,15 @@ export class LisForwarder {
     return null;
   }
 
-  private async findGeneralLisUrineCandidatesByDailySeq(
+  private async findGeneralLisCandidatesByDailySeqAndKodes(
     seqNum: number,
     dateIso: string,
+    requiredKodes: Set<string>,
     target: GeneralLisTargetConfig
   ): Promise<Array<{ noLab: string; patientName: string }>> {
     if (!target.apiBaseUrl || seqNum <= 0) return [];
     const seq3 = String(seqNum).padStart(3, '0');
     const seq4 = String(seqNum).padStart(4, '0');
-    const URINE_KODES = new Set([
-      'U-LEU', 'U-NIT', 'U-PH', 'U-URO', 'U-PROT', 'U-BLD', 'U-GLU', 'U-BJ', 'U-KET', 'U-BIL',
-    ]);
 
     const ordRes = await this.fetchJson(
       this.base44Url('Order', undefined, { tgl_order: dateIso }, target.apiBaseUrl, 200),
@@ -638,7 +636,7 @@ export class LisForwarder {
         target.apiKey
       );
       const items = extractList<Base44OrderItem>(oiRes.json);
-      if (items.some((oi) => URINE_KODES.has((oi.test_kode ?? '').trim().toUpperCase()))) {
+      if (items.some((oi) => requiredKodes.has((oi.test_kode ?? '').trim().toUpperCase()))) {
         out.push({ noLab: ord.no_lab, patientName: ord.nama_pasien || ord.no_lab });
       }
     }
@@ -646,15 +644,20 @@ export class LisForwarder {
   }
 
   /**
-   * Resolves Mindray UA-600T numeric-only Sample IDs (e.g. "000001") against today's
-   * Urinalisis orders/registrations ending with `-0001` (LIS Umum) or `-001` (MCU Haji).
-   * Clinical guard: strictly requires 1 unambiguous patient match; rejects with candidate list if ambiguous.
+   * Resolves numeric-only Sample IDs from Mindray UA-600T (Urinalisis) and Caretium XC-A30 (LED/ESR)
+   * against today's orders/registrations ending with `-0001` (LIS Umum) or `-001` (MCU Haji):
+   * - 2 digits ("01") -> LIS Umum
+   * - 3 digits ("001") -> MCU Haji
+   * - 1 digit ("1") or 6 digits ("000001") -> searches both with strict 1-patient collision guard.
    */
   private async deliverUa600NumericSequence(
     msg: NormalizedLabMessage,
     mode: 'dual' | 'base44' | 'mcuhaji'
   ): Promise<boolean> {
-    if (msg.driver !== 'mindray-ua600') return false;
+    const isUa600 = msg.driver === 'mindray-ua600';
+    const isXca30 = msg.driver === 'caretium-xca30';
+    if (!isUa600 && !isXca30) return false;
+
     const parsed = this.parseUa600NumericSequence(msg.sampleId);
     if (!parsed) return false;
 
@@ -664,15 +667,30 @@ export class LisForwarder {
     const seq4 = String(seqNum).padStart(4, '0');
     const generalTarget = this.getGeneralLisTarget();
 
+    const generalKodes = isUa600
+      ? new Set(['U-LEU', 'U-NIT', 'U-PH', 'U-URO', 'U-PROT', 'U-BLD', 'U-GLU', 'U-BJ', 'U-KET', 'U-BIL'])
+      : new Set(['LED', 'ESR']);
+    const mcuKodes = isUa600
+      ? new Set([
+          'URI-004', 'URI-005', 'URI-006', 'URI-007', 'URI-008',
+          'URI-009', 'URI-010', 'URI-011', 'URI-012', 'URI-013',
+          'U-LEU', 'U-NIT', 'U-PH', 'U-URO', 'U-PROT', 'U-BLD', 'U-GLU', 'U-BJ', 'U-KET', 'U-BIL',
+        ])
+      : new Set(['HEM-012', 'LED', 'ESR']);
+    const panelLabel = isUa600 ? 'Urinalisis' : 'LED';
+    const alatTag = isUa600 ? 'UA-600T' : 'XC-A30';
+
     const searchGeneral =
       (mode === 'base44' || (mode === 'dual' && targetHint !== 'mcuhaji')) && Boolean(generalTarget.apiBaseUrl);
     const searchMcu =
       (mode === 'mcuhaji' || (mode === 'dual' && targetHint !== 'general')) && Boolean(this.cfg.base44ApiBaseUrl);
 
     const [genCandidates, mcuCandidates] = await Promise.all([
-      searchGeneral ? this.findGeneralLisUrineCandidatesByDailySeq(seqNum, dateIso, generalTarget) : Promise.resolve([]),
+      searchGeneral
+        ? this.findGeneralLisCandidatesByDailySeqAndKodes(seqNum, dateIso, generalKodes, generalTarget)
+        : Promise.resolve([]),
       searchMcu
-        ? this.mcuHaji.findUrineCandidatesByDailySeq(this.cfg, seqNum, dateIso, (url, init) =>
+        ? this.mcuHaji.findCandidatesByDailySeqAndKodes(this.cfg, seqNum, dateIso, mcuKodes, (url, init) =>
             this.fetchJson(url, init, this.cfg.apiKey)
           )
         : Promise.resolve([]),
@@ -685,14 +703,14 @@ export class LisForwarder {
 
     if (allCandidates.length === 0) {
       throw new Error(
-        `Nomor urut UA-600T '${msg.sampleId}' (tgl ${dateIso}) tidak cocok dengan pasien Urinalisis di LIS Umum (LK-...-${seq4}) maupun MCU Haji (MCU-...-${seq3}). Gunakan tombol Koreksi ID.`
+        `Nomor urut ${alatTag} '${msg.sampleId}' (tgl ${dateIso}) tidak cocok dengan pasien ${panelLabel} di LIS Umum (LK-...-${seq4}) maupun MCU Haji (MCU-...-${seq3}). Gunakan tombol Koreksi ID.`
       );
     }
 
     if (allCandidates.length > 1) {
       const desc = allCandidates.map((c) => `${c.code} (${c.name})`).join(' dan ');
       throw new Error(
-        `Nomor urut UA-600T '${msg.sampleId}' cocok ke ${allCandidates.length} pasien Urinalisis hari ini: ${desc}. Gunakan tombol Koreksi ID di dashboard (atau awalan 10${seq4} utk LIS Umum / 20${seq4} utk MCU Haji) agar tidak tertukar.`
+        `Nomor urut ${alatTag} '${msg.sampleId}' cocok ke ${allCandidates.length} pasien ${panelLabel} hari ini: ${desc}. Gunakan tombol Koreksi ID di dashboard (atau 2 digit utk LIS Umum / 3 digit utk MCU Haji) agar tidak tertukar.`
       );
     }
 
@@ -702,7 +720,7 @@ export class LisForwarder {
       sampleId: winner.code,
       comments: [
         ...msg.comments,
-        `Auto-cocok nomor urut UA-600T '${msg.sampleId}' -> ${winner.code} (cek manual)`,
+        `Auto-cocok nomor urut ${alatTag} '${msg.sampleId}' -> ${winner.code} (cek manual)`,
       ],
     };
 

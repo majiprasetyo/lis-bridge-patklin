@@ -126,6 +126,8 @@ const CODE_TO_MCUHAJI_KODES: Record<string, string[]> = {
   'DIFF-MON': ['HEM-011'],
   'MONO%': ['HEM-011'],
   'MON%': ['HEM-011'],
+  LED: ['HEM-012'],
+  ESR: ['HEM-012'],
 
   // Kimia Klinik (DiaSys respons 910 & Mindray BS-240)
   GDP: ['KIM-001'],
@@ -195,6 +197,7 @@ const MCUHAJI_KODE_TO_LIS_CODE: Record<string, string> = {
   'HEM-009': 'DIFF-NEU',
   'HEM-010': 'DIFF-LIM',
   'HEM-011': 'DIFF-MON',
+  'HEM-012': 'LED',
   // Urine Lengkap
   'URI-004': 'U-LEU',
   'URI-005': 'U-NIT',
@@ -246,6 +249,7 @@ function mapMcuItemToLisCode(item: McuHajiPemeriksaanItem): string | null {
   if (nama.includes('berat jenis')) return 'U-BJ';
   if (nama.includes('keton')) return 'U-KET';
   if (nama === 'bilirubin' || nama.includes('bilirubin urin')) return 'U-BIL';
+  if (nama === 'led' || nama.includes('laju endap') || nama === 'esr') return 'LED';
   return kode || null;
 }
 
@@ -1285,13 +1289,14 @@ export class McuHajiAdapter {
 
   /**
    * Finds active MCU Haji registrations on `dateIso` whose registration tail matches `seqNum`
-   * (e.g. seqNum=1 -> `-001` or `-0001`) AND that have at least 1 Urine strip item (`URI-004..URI-013`).
-   * Used for numeric-only analyzers like Mindray UA-600T (`000001` -> `MCU-1448-1712-001`).
+   * (e.g. seqNum=1 -> `-001` or `-0001`) AND that have at least 1 item in `requiredKodes`.
+   * Used for numeric-only analyzers like Mindray UA-600T (Urine) and Caretium XC-A30 (LED).
    */
-  async findUrineCandidatesByDailySeq(
+  async findCandidatesByDailySeqAndKodes(
     cfg: LisConfig,
     seqNum: number,
     dateIso: string,
+    requiredKodes: Set<string>,
     fetchJson: McuHajiFetchFn
   ): Promise<Array<{ nomorRegistrasi: string; patientName: string }>> {
     const baseUrl = cfg.base44ApiBaseUrl;
@@ -1299,11 +1304,6 @@ export class McuHajiAdapter {
 
     const seq3 = String(seqNum).padStart(3, '0');
     const seq4 = String(seqNum).padStart(4, '0');
-    const URINE_KODES = new Set([
-      'URI-004', 'URI-005', 'URI-006', 'URI-007', 'URI-008',
-      'URI-009', 'URI-010', 'URI-011', 'URI-012', 'URI-013',
-      'U-LEU', 'U-NIT', 'U-PH', 'U-URO', 'U-PROT', 'U-BLD', 'U-GLU', 'U-BJ', 'U-KET', 'U-BIL',
-    ]);
 
     const pRes = await fetchJson(
       buildEntityUrl(baseUrl, 'PendaftaranMCU', undefined, { tanggal_registrasi: dateIso }, 200),
@@ -1334,13 +1334,13 @@ export class McuHajiAdapter {
         { method: 'GET' }
       );
       const items = extractList<McuHajiPemeriksaanItem>(itemsRes.json);
-      const hasUrine = items.some((mi) => {
+      const hasMatch = items.some((mi) => {
         const k = (mi.kode ?? '').trim().toUpperCase();
-        if (URINE_KODES.has(k)) return true;
+        if (requiredKodes.has(k)) return true;
         const inferred = mapMcuItemToLisCode(mi);
-        return Boolean(inferred && URINE_KODES.has(inferred));
+        return Boolean(inferred && requiredKodes.has(inferred));
       });
-      if (hasUrine) {
+      if (hasMatch) {
         out.push({
           nomorRegistrasi: p.nomor_registrasi,
           patientName: jemaahById.get(p.jemaah_id) || p.nomor_registrasi,
