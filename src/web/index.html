@@ -230,7 +230,7 @@
     <div class="tabs">
       <button class="tab-btn active" onclick="switchTab('results', this)">Hasil Pemeriksaan</button>
       <button class="tab-btn" onclick="switchTab('raw', this)">Raw Traffic Log (ASTM/HL7/ASCII)</button>
-      <button class="tab-btn" onclick="switchTab('orders', this)">Order IDEE (DiaSys R910)</button>
+      <button id="tabBtnOrders" class="tab-btn hidden" onclick="switchTab('orders', this)">Order IDEE (DiaSys R910)</button>
     </div>
 
     <section id="tab-results" class="card">
@@ -589,6 +589,10 @@
       `).join('');
 
       if (!instrumentsLoaded && Array.isArray(statusRes.instruments)) {
+        const hasR910 = statusRes.instruments.some(inst => inst.driver === 'diasys-r910');
+        const ordersBtn = document.getElementById('tabBtnOrders');
+        if (ordersBtn) ordersBtn.classList.toggle('hidden', !hasR910);
+
         const sel = document.getElementById('filterInstrument');
         const currentVal = sel.value;
         sel.innerHTML = '<option value="">Semua Alat</option>' + statusRes.instruments
