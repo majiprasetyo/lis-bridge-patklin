@@ -467,9 +467,13 @@ export class LisForwarder {
     const hasNormalized5PartDiff = Boolean(
       hemSummary && hemSummary.diffValues.neutrofilSegmen !== null && hemSummary.diffValues.basofil !== null
     );
+    const hasComputedDiff = Boolean(
+      hemSummary && HEMATOLOGY_DIFF_PARAMS.some((dp) => hemSummary.diffValues[dp.key] !== null)
+    );
 
     let writtenCount = 0;
     let skippedLockedCount = 0;
+    const writtenOrderItemIds = new Set<string>();
     const nowIso = new Date().toISOString();
     const { glucosePhase } = parseNameAndSeqSampleId(msg.sampleId);
 
@@ -479,8 +483,9 @@ export class LisForwarder {
       const matchedOi = this.findMatchingOrderItem(item, orderItems, glucosePhase);
       if (!matchedOi) continue;
 
-      // For 5-part hematology with complete diff count, write normalized 100%-total diff count below instead of raw decimals
-      if (hasNormalized5PartDiff && GENERAL_LIS_DIFF_CODE_SET.has(matchedOi.test_kode.trim().toUpperCase())) {
+      // For hematology with computed diff count (5-part 100%-normalized or 3-part BC-30 rounded integers),
+      // write diff count parameters in the dedicated block below instead of raw decimals
+      if (hasComputedDiff && GENERAL_LIS_DIFF_CODE_SET.has(matchedOi.test_kode.trim().toUpperCase())) {
         continue;
       }
 
@@ -552,17 +557,20 @@ export class LisForwarder {
         );
       }
 
+      writtenOrderItemIds.add(matchedOi.id);
       writtenCount += 1;
     }
 
-    // Write 100%-normalized 6-part diff count (including DIFF-BAT Netrofil Batang) for 5-part hematology analyzers
-    if (hasNormalized5PartDiff && hemSummary) {
+    // Write diff count parameters for hematology analyzers:
+    // - 5-part (Sysmex XN-330 & Mindray BC-5150): all 6 parameters normalized to 100% (including DIFF-BAT)
+    // - 3-part (Mindray BC-30 / BC-20s): DIFF-NEU from GRAN% (and DIFF-LIM if not already written directly)
+    if (isHematology && hemSummary) {
       for (const dp of HEMATOLOGY_DIFF_PARAMS) {
         const diffVal = hemSummary.diffValues[dp.key];
         if (diffVal === null || diffVal === undefined) continue;
         const targetKode = GENERAL_LIS_DIFF_KODES[dp.key];
         const matchedOi = orderItems.find((oi) => oi.test_kode.trim().toUpperCase() === targetKode);
-        if (!matchedOi) continue;
+        if (!matchedOi || writtenOrderItemIds.has(matchedOi.id)) continue;
 
         const existing = existingByOrderItemId.get(matchedOi.id);
         if (existing && (existing.status === 'diverifikasi' || existing.status === 'divalidasi')) {
@@ -571,7 +579,7 @@ export class LisForwarder {
         }
 
         const flag: Base44Flag = diffVal < dp.normalMin ? 'L' : diffVal > dp.normalMax ? 'H' : 'N';
-        const noteParts: string[] = ['Diff 100%'];
+        const noteParts: string[] = [hasNormalized5PartDiff ? 'Diff 100%' : 'Diff 3-part'];
         if (fuzzyMatchNote) noteParts.push(fuzzyMatchNote);
 
         const resultPayload: Record<string, unknown> = {

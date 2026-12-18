@@ -113,6 +113,26 @@ describe('Base44 LIS Labkes PWK Integration End-to-End', () => {
       jenis_spesimen: 'Darah EDTA',
       status: 'menunggu',
     },
+    {
+      id: 'oi-neu',
+      order_id: 'ord-2',
+      no_lab: 'LAB-2026-0002',
+      test_kode: 'DIFF-NEU',
+      test_nama: 'Neutrofil Segmen',
+      bagian: 'Hematologi',
+      jenis_spesimen: 'Darah EDTA',
+      status: 'menunggu',
+    },
+    {
+      id: 'oi-bas',
+      order_id: 'ord-2',
+      no_lab: 'LAB-2026-0002',
+      test_kode: 'DIFF-BAS',
+      test_nama: 'Basofil',
+      bagian: 'Hematologi',
+      jenis_spesimen: 'Darah EDTA',
+      status: 'menunggu',
+    },
   ];
   const results: Array<Record<string, unknown>> = [
     // Pre-existing validated result for KREA -> must NEVER be overwritten by bridge!
@@ -327,12 +347,17 @@ describe('Base44 LIS Labkes PWK Integration End-to-End', () => {
     const hb = results.find((r) => r.order_id === 'ord-2' && r.test_kode === 'HB');
     const leu = results.find((r) => r.order_id === 'ord-2' && r.test_kode === 'LEU');
     const lim = results.find((r) => r.order_id === 'ord-2' && r.test_kode === 'DIFF-LIM');
+    const neu = results.find((r) => r.order_id === 'ord-2' && r.test_kode === 'DIFF-NEU');
+    const bas = results.find((r) => r.order_id === 'ord-2' && r.test_kode === 'DIFF-BAS');
     assert.equal(hb?.nilai_angka, 9.6);
     assert.equal(hb?.flag, 'L'); // L~N -> L
     assert.equal(leu?.nilai_angka, 5200);
     assert.equal(leu?.flag, 'N');
-    assert.equal(lim?.nilai_angka, 42.4);
-    assert.equal(lim?.flag, 'H'); // H~N -> H
+    assert.equal(lim?.nilai_angka, 42); // LYM% 42.4 rounded integer -> 42
+    assert.equal(lim?.flag, 'N'); // 42 within 20-45
+    assert.equal(neu?.nilai_angka, 45); // GRAN% rounded integer -> 45
+    assert.equal(neu?.flag, 'N');
+    assert.equal(bas, undefined); // 3-part leaves Basofil empty for manual entry
     assert.equal(orders.find((o) => o.id === 'ord-2')?.status, 'diperiksa');
   });
 });

@@ -305,3 +305,44 @@ test('eLabkesda filler also fills standalone Kimia Klinik rows (Ureum & Creatini
   assert.equal(inputsByKey.kim_ureum.value, '19.2');
   assert.equal(inputsByKey.kim_crea.value, '0.95');
 });
+
+test('eLabkesda autofill maps Mindray BC-30 3-part LYM% -> Limfosit and GRAN% -> Neutrofil while leaving Baso/Eo/Mono blank', () => {
+  const store = new BridgeStore(':memory:');
+  store.saveLabResult(
+    {
+      instrumentId: 'mindray-bc20s-30s-1',
+      driver: 'mindray-bc20s-30s',
+      protocol: 'HL7-MLLP',
+      sampleId: 'DAPITSON 012',
+      isQc: false,
+      receivedAt: '2026-12-17T03:00:00.000Z',
+      items: [
+        { rawCode: 'HGB', lisCode: 'HB', name: 'Hemoglobin', value: '13.5', unit: 'g/dL' },
+        { rawCode: 'WBC', lisCode: 'LEU', name: 'Leukosit', value: '7500', unit: '/mm3' },
+        { rawCode: 'RBC', lisCode: 'ERI', name: 'Eritrosit', value: '4.50', unit: 'juta/mm3' },
+        { rawCode: 'HCT', lisCode: 'HT', name: 'Hematokrit', value: '40.2', unit: '%' },
+        { rawCode: 'PLT', lisCode: 'TROM', name: 'Trombosit', value: '250000', unit: '/mm3' },
+        { rawCode: 'LYM%', lisCode: 'DIFF-LIM', name: 'Limfosit', value: '29.8', unit: '%' },
+        { rawCode: 'MID%', lisCode: 'MID%', name: 'Mid Cells %', value: '7.3', unit: '%' },
+        { rawCode: 'GRAN%', lisCode: 'GRAN%', name: 'Granulosit %', value: '62.9', unit: '%' },
+      ],
+    },
+    false
+  );
+  const sample = buildAutofillEntry(store.listResults(5)[0])!;
+  assert.equal(sample.hematology?.limfosit, '30');
+  assert.equal(sample.hematology?.neutrofilSegmen, '63');
+  assert.equal(sample.hematology?.neutrofil, '63');
+  assert.equal(sample.hematology?.basofil, null);
+  assert.equal(sample.hematology?.eosinofil, null);
+  assert.equal(sample.hematology?.neutrofilBatang, null);
+  assert.equal(sample.hematology?.monosit, null);
+
+  const { doc, inputsByKey } = buildMockElabkesdaDoc();
+  Filler.applySampleToForm(doc, sample, { wbcPltMode: '10e3' });
+  assert.equal(inputsByKey.hem_limf.value, '30');
+  assert.equal(inputsByKey.hem_neut.value, '63');
+  assert.equal(inputsByKey.hem_baso.value, '');
+  assert.equal(inputsByKey.hem_eo.value, '');
+  assert.equal(inputsByKey.hem_mono.value, '');
+});

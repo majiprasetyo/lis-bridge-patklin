@@ -132,20 +132,21 @@ export function buildAutofillEntry(
       }
     }
 
-    const hasCompleteDiff =
-      row.diffValues.basofil !== null &&
-      row.diffValues.eosinofil !== null &&
-      row.diffValues.neutrofilBatang !== null &&
-      row.diffValues.neutrofilSegmen !== null &&
-      row.diffValues.limfosit !== null &&
+    const hasAnyDiff =
+      row.diffValues.basofil !== null ||
+      row.diffValues.eosinofil !== null ||
+      row.diffValues.neutrofilBatang !== null ||
+      row.diffValues.neutrofilSegmen !== null ||
+      row.diffValues.limfosit !== null ||
       row.diffValues.monosit !== null;
-    hasDiffCount = hasCompleteDiff;
+    hasDiffCount = hasAnyDiff;
 
-    const neutrofilTotal = hasCompleteDiff
-      ? row.diffValues.neutrofilSegmen! + row.diffValues.neutrofilBatang!
-      : null;
+    const neutrofilTotal =
+      row.diffValues.neutrofilSegmen !== null
+        ? row.diffValues.neutrofilSegmen + (row.diffValues.neutrofilBatang ?? 0)
+        : null;
 
-    if (hasCompleteDiff) {
+    if (hasAnyDiff) {
       if (row.diffOutOfRange.basofil) outOfRangeKeys.push('basofil');
       if (row.diffOutOfRange.eosinofil) outOfRangeKeys.push('eosinofil');
       if (row.diffOutOfRange.neutrofilBatang) outOfRangeKeys.push('neutrofilBatang');

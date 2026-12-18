@@ -1043,10 +1043,11 @@ export class McuHajiAdapter {
       writtenCount += 1;
     }
 
-    // 5-part analyzers (Sysmex XN-330 & Mindray BC-5150): write 6 integer diff count parameters normalized to sum === 100%
-    // (including HEM-008 Neutrofil Batang = 100 - sum if < 100, or 0 with excess deducted from Neutrofil Segmen if > 100)
-    // 3-part analyzers (Mindray BC-20s/30s without BAS/EOS/MON/NEU) have diffValues = null so diff count is skipped automatically.
+    // 5-part analyzers (Sysmex XN-330 & Mindray BC-5150): write all 6 integer diff count parameters normalized to sum === 100%.
+    // 3-part analyzers (Mindray BC-30 / BC-20s): write Limfosit (HEM-010 from LYM%) and Neutrofil Segmen (HEM-009 from GRAN%);
+    // Basofil, Eosinofil, Neutrofil Batang, and Monosit stay null so they are left blank for manual entry.
     if (isHematology && hemSummary) {
+      const isFull5PartDiff = hemSummary.diffValues.basofil !== null && hemSummary.diffValues.monosit !== null;
       for (const dp of HEMATOLOGY_DIFF_PARAMS) {
         const diffVal = hemSummary.diffValues[dp.key];
         if (diffVal === null || diffVal === undefined) continue;
@@ -1075,7 +1076,8 @@ export class McuHajiAdapter {
         const flag: McuHajiFlag =
           diffVal < dp.normalMin ? 'L' : diffVal > dp.normalMax ? 'H' : 'Normal';
 
-        const noteParts: string[] = [`Alat: ${msg.instrumentName} (Diff 100%)`];
+        const diffTag = isFull5PartDiff ? 'Diff 100%' : 'Diff 3-part';
+        const noteParts: string[] = [`Alat: ${msg.instrumentName} (${diffTag})`];
         if (fuzzyMatchNote) noteParts.push(fuzzyMatchNote);
         if (hemSummary.notes.length > 0) {
           for (const n of hemSummary.notes) {
