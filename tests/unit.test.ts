@@ -228,13 +228,18 @@ describe('LIS Bridge Unit Tests (Protocol Parsers, Builders, SQLite Store)', () 
     assert.equal(parsedTab.items.length, 10);
     assert.equal(parsedTab.deviceMetadata.measuredAt, '2026-12-02 14:35:08');
     assert.equal(parsedTab.items[0].completedAt, '2026-12-02 14:35:08');
-    const ket = parsedTab.items.find((i) => i.rawCode === 'KET');
+    const ket = parsedTab.items.find((i) => i.rawCode === 'U-KET');
     assert.equal(ket?.lisCode, 'U-KET');
     assert.equal(ket?.value, '+- 5');
     assert.equal(ket?.unit, 'mg/dL');
     assert.equal(ket?.abnormalFlag, 'A');
-    const bld = parsedTab.items.find((i) => i.rawCode === 'BLD');
+    const bld = parsedTab.items.find((i) => i.rawCode === 'U-BLD');
     assert.equal(bld?.lisCode, 'U-BLD');
+    const leu = parsedTab.items.find((i) => i.rawCode === 'U-LEU');
+    assert.equal(leu?.lisCode, 'U-LEU');
+    const glu = parsedTab.items.find((i) => i.rawCode === 'U-GLU');
+    assert.equal(glu?.lisCode, 'U-GLU');
+    assert.equal(parsed.items.every((i) => i.rawCode.startsWith('U-') && i.lisCode.startsWith('U-')), true);
 
     const store = new BridgeStore(':memory:');
     const rawId = store.logRaw(inst.id, 'IN', 'ASCII-BLOCK', 'NO. LAB-URN-600');

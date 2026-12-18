@@ -292,7 +292,7 @@ describe('LIS Bridge Patklin End-to-End (5 Analyzers)', () => {
     assert.ok(msg);
     assert.equal(msg.driver, 'mindray-ua600');
     assert.equal(msg.items.length, 11);
-    const pro = msg.items.find((i) => i.rawCode === 'PRO');
+    const pro = msg.items.find((i) => i.rawCode === 'U-PRO');
     assert.ok(pro);
     assert.equal(pro.lisCode, 'U-PROT');
     assert.equal(pro.abnormalFlag, 'A');
@@ -311,7 +311,7 @@ describe('LIS Bridge Patklin End-to-End (5 Analyzers)', () => {
     const msgB = receivedByLis.find((m) => m.sampleId === 'URN-T92-B');
     assert.equal(msgA?.items.length, 11);
     assert.equal(msgB?.items.length, 11);
-    assert.equal(msgA?.items.find((i) => i.rawCode === 'KET')?.value, '+- 5');
+    assert.equal(msgA?.items.find((i) => i.rawCode === 'U-KET')?.value, '+- 5');
     assert.equal(msgA?.deviceMetadata.measuredAt, '2026-12-02 09:50:10');
   });
 

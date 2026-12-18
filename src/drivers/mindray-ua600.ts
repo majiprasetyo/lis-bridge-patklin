@@ -41,6 +41,13 @@ function resolveCanonicalUrineCode(rawName: string): string | null {
   return CODE_ALIASES[cleaned] ?? null;
 }
 
+/** MCU Haji memetakan kode urin berawalan U- (U-LEU, U-GLU, …).
+ *  Kode mentah alat ("LEU", "GLU") bertabrakan dengan kode darah/kimia. */
+function withUrinePrefix(code: string): string {
+  const c = code.trim().toUpperCase();
+  return c.startsWith('U-') ? c : `U-${c}`;
+}
+
 /**
  * Parses Mindray UA-600 / UA-600T ASCII frames.
  * Supports:
@@ -92,9 +99,9 @@ export function parseMindrayUa600Block(
 
           const mapped = resolveTestMapping(mappings, 'mindray-ua600', canonicalCode);
           items.push({
-            rawCode: canonicalCode,
-            lisCode: mapped.lisCode,
-            lisCodeAliases: mapped.lisCodeAliases,
+            rawCode: withUrinePrefix(canonicalCode),
+            lisCode: withUrinePrefix(mapped.lisCode || canonicalCode),
+            lisCodeAliases: (mapped.lisCodeAliases ?? []).map(withUrinePrefix),
             name: mapped.name,
             loinc: mapped.loinc,
             value,
@@ -154,9 +161,9 @@ export function parseMindrayUa600Block(
 
         const mapped = resolveTestMapping(mappings, 'mindray-ua600', canonicalCode);
         items.push({
-          rawCode: canonicalCode,
-          lisCode: mapped.lisCode,
-          lisCodeAliases: mapped.lisCodeAliases,
+          rawCode: withUrinePrefix(canonicalCode),
+          lisCode: withUrinePrefix(mapped.lisCode || canonicalCode),
+          lisCodeAliases: (mapped.lisCodeAliases ?? []).map(withUrinePrefix),
           name: mapped.name,
           loinc: mapped.loinc,
           value,
