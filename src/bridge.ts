@@ -76,11 +76,30 @@ export class LisBridgeApp {
     if (inst.transport === 'serial') {
       return `${inst.serial?.path ?? 'COM?'} @ ${inst.serial?.baudRate ?? 9600}`;
     }
+    if (inst.transport === 'tcp-server' && inst.options?.remoteIp) {
+      const ip = String(inst.options.remoteIp);
+      const sn = inst.options.deviceSerial ? ` · SN ${String(inst.options.deviceSerial)}` : '';
+      return `IP ${ip}${sn} → :${inst.port ?? 0}`;
+    }
     return `${inst.host ?? '0.0.0.0'}:${inst.port ?? 0} (${inst.transport})`;
   }
 
   async start(): Promise<void> {
     this.forwarder.start();
+
+    // Group enabled HL7 tcp-server instruments sharing the same driver + host + port
+    // (e.g., 3x SD Biosensor STANDARD F200 devices all pushing to port 5200 with distinct remoteIp/deviceSerial)
+    const sharedHl7Groups = new Map<string, InstrumentConfig[]>();
+    const hl7GroupKey = (inst: InstrumentConfig): string => {
+      const port =
+        inst.port ??
+        (inst.driver === 'mindray-bc20s-30s'
+          ? 5150
+          : inst.driver === 'mindray-bs-chem'
+          ? 5250
+          : 5200);
+      return `${inst.driver}|${inst.host ?? '0.0.0.0'}|${port}`;
+    };
 
     for (const inst of this.config.instruments) {
       const baseStatus: InstrumentRuntimeStatus = {
@@ -98,6 +117,24 @@ export class LisBridgeApp {
       if (!inst.enabled) continue;
 
       if (
+        (inst.driver === 'sdbiosensor-f200' ||
+          inst.driver === 'mindray-bc20s-30s' ||
+          (inst.driver === 'mindray-bs-chem' && String(inst.options?.protocol ?? 'hl7').toLowerCase() !== 'astm')) &&
+        inst.transport !== 'tcp-client'
+      ) {
+        const key = hl7GroupKey(inst);
+        const list = sharedHl7Groups.get(key) ?? [];
+        list.push(inst);
+        sharedHl7Groups.set(key, list);
+      }
+    }
+
+    const startedSharedKeys = new Set<string>();
+
+    for (const inst of this.config.instruments) {
+      if (!inst.enabled) continue;
+
+      if (
         inst.driver === 'sysmex-xn330' ||
         inst.driver === 'diasys-r910' ||
         (inst.driver === 'mindray-bs-chem' && String(inst.options?.protocol ?? 'hl7').toLowerCase() === 'astm')
@@ -108,6 +145,17 @@ export class LisBridgeApp {
         inst.driver === 'mindray-bc20s-30s' ||
         inst.driver === 'mindray-bs-chem'
       ) {
+        if (inst.transport !== 'tcp-client') {
+          const key = hl7GroupKey(inst);
+          const group = sharedHl7Groups.get(key) ?? [inst];
+          if (group.length > 1) {
+            if (!startedSharedKeys.has(key)) {
+              startedSharedKeys.add(key);
+              await this.startSharedHl7ServerGroup(group);
+            }
+            continue;
+          }
+        }
         await this.startHl7Instrument(inst);
       } else if (inst.driver === 'mindray-ua600' || inst.driver === 'caretium-xca30') {
         await this.startAsciiInstrument(inst);
@@ -336,6 +384,118 @@ export class LisBridgeApp {
 
     await engine.start();
     this.engines.set(inst.id, engine);
+  }
+
+  private async startSharedHl7ServerGroup(group: InstrumentConfig[]): Promise<void> {
+    const primary = group[0];
+    const port =
+      primary.port ??
+      (primary.driver === 'mindray-bc20s-30s'
+        ? 5150
+        : primary.driver === 'mindray-bs-chem'
+        ? 5250
+        : 5200);
+
+    const resolveTarget = (remoteIp?: string, sendingApp?: string): InstrumentConfig => {
+      if (remoteIp) {
+        const byIp = group.find((g) => g.options?.remoteIp && String(g.options.remoteIp).trim() === remoteIp);
+        if (byIp) return byIp;
+      }
+      if (sendingApp) {
+        const upper = sendingApp.toUpperCase();
+        const bySerial = group.find(
+          (g) => g.options?.deviceSerial && upper.includes(String(g.options.deviceSerial).trim().toUpperCase())
+        );
+        if (bySerial) return bySerial;
+      }
+      return primary;
+    };
+
+    const engine = new Hl7MllpEngine({
+      instrumentId: primary.id,
+      mode: 'tcp-server',
+      host: primary.host ?? '0.0.0.0',
+      port,
+      receivingApp: String(primary.options?.receivingApp ?? 'LIS-BRIDGE'),
+      receivingFacility: String(primary.options?.receivingFacility ?? 'PATKLIN'),
+      ignoreHeartbeatByte: primary.options?.ignoreHeartbeatByte !== false,
+      gracefulCloseAfterAck:
+        primary.driver === 'sdbiosensor-f200'
+          ? primary.options?.gracefulCloseAfterAck !== false
+          : Boolean(primary.options?.gracefulCloseAfterAck),
+      onRaw: (direction, data, remoteIp) => {
+        const target = resolveTarget(remoteIp);
+        this.store.logRaw(target.id, direction, 'HL7-MLLP', data);
+        this.updateStatus(target.id, { lastActivityAt: new Date().toISOString() });
+      },
+      onStateChange: (state, detail) => {
+        if (state === 'listening' || state === 'error') {
+          for (const g of group) {
+            this.updateStatus(g.id, {
+              state,
+              lastError: state === 'error' ? detail : undefined,
+            });
+          }
+        }
+      },
+      onClientChange: (event, remoteIp) => {
+        const byIp = group.find((g) => g.options?.remoteIp && String(g.options.remoteIp).trim() === remoteIp);
+        const target = byIp ?? primary;
+        const activeForIp = engine.getActiveConnectionCountForIp(remoteIp);
+        this.updateStatus(target.id, {
+          state: event === 'connect' || activeForIp > 0 ? 'connected' : 'listening',
+          lastActivityAt: new Date().toISOString(),
+        });
+      },
+      onMessage: async (hl7, remoteIp) => {
+        const target = resolveTarget(remoteIp, hl7.sendingApp);
+        const msgUpper = hl7.messageType.toUpperCase();
+        const msgTag = msgUpper.startsWith('ORM')
+          ? 'HL7-ORM'
+          : msgUpper.startsWith('QRY')
+          ? 'HL7-QRY'
+          : msgUpper.startsWith('ACK')
+          ? 'HL7-ACK'
+          : 'HL7-ORU';
+        const rawLogId = this.store.logRaw(target.id, 'IN', msgTag, hl7.raw);
+        const cur = this.statuses.get(target.id);
+        this.updateStatus(target.id, {
+          lastActivityAt: new Date().toISOString(),
+          messagesReceived: (cur?.messagesReceived ?? 0) + 1,
+        });
+
+        const parsed = parseSdBiosensorF200Message(hl7, target, this.mappings);
+        if (parsed) {
+          parsed.rawLogId = rawLogId;
+          await this.forwarder.enqueueAndTrySend(parsed);
+        }
+        return buildSdBiosensorF200Ack(
+          hl7,
+          'CA',
+          String(target.options?.receivingApp ?? 'LIS-BRIDGE'),
+          String(target.options?.receivingFacility ?? 'PATKLIN')
+        );
+      },
+    });
+
+    await engine.start();
+
+    let sharedStopped = false;
+    const stopOnce = async () => {
+      if (sharedStopped) return;
+      sharedStopped = true;
+      await engine.stop();
+    };
+
+    for (const g of group) {
+      this.engines.set(g.id, {
+        stop: stopOnce,
+        getActiveConnectionCount: () =>
+          g.options?.remoteIp
+            ? engine.getActiveConnectionCountForIp(String(g.options.remoteIp))
+            : engine.getActiveConnectionCount(),
+      });
+    }
   }
 
   private async startAsciiInstrument(inst: InstrumentConfig): Promise<void> {

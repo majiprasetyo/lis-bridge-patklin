@@ -109,6 +109,11 @@ export function wrapMllp(hl7Message: string): Buffer {
   ]);
 }
 
+function normalizeRemoteIp(addr?: string): string {
+  if (!addr) return '';
+  return addr.startsWith('::ffff:') ? addr.slice(7) : addr;
+}
+
 export interface Hl7MllpEngineOptions {
   instrumentId: string;
   mode?: 'tcp-server' | 'tcp-client';
@@ -124,7 +129,7 @@ export interface Hl7MllpEngineOptions {
    * then waits on recv() until the server sends ACK and closes (FIN) its write side.
    */
   gracefulCloseAfterAck?: boolean;
-  onRaw?: (direction: 'IN' | 'OUT', data: Buffer) => void;
+  onRaw?: (direction: 'IN' | 'OUT', data: Buffer, remoteIp?: string) => void;
   /**
    * Optional return value:
    * - `string`: wrapped in MLLP and sent instead of the default ACK^R01 (e.g. ORR^O02 or custom ACK).
@@ -133,9 +138,11 @@ export interface Hl7MllpEngineOptions {
    * - `undefined`: send the default ACK^R01.
    */
   onMessage: (
-    msg: ParsedHl7Message
+    msg: ParsedHl7Message,
+    remoteIp?: string
   ) => Promise<string | string[] | null | void> | string | string[] | null | void;
   onStateChange?: (state: 'listening' | 'connected' | 'disconnected' | 'error', detail?: string) => void;
+  onClientChange?: (event: 'connect' | 'disconnect', remoteIp: string) => void;
 }
 
 export class Hl7MllpEngine {
@@ -144,6 +151,7 @@ export class Hl7MllpEngine {
   private clientSocket: net.Socket | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private activeSockets = new Set<net.Socket>();
+  private activeSocketsByIp = new Map<string, number>();
   private stopped = false;
 
   constructor(opts: Hl7MllpEngineOptions) {
@@ -152,6 +160,10 @@ export class Hl7MllpEngine {
 
   getActiveConnectionCount(): number {
     return this.activeSockets.size;
+  }
+
+  getActiveConnectionCountForIp(ip: string): number {
+    return this.activeSocketsByIp.get(normalizeRemoteIp(ip)) ?? 0;
   }
 
   async start(): Promise<void> {
@@ -215,7 +227,12 @@ export class Hl7MllpEngine {
 
   private handleConnection(socket: net.Socket): void {
     socket.setKeepAlive(true, 10000);
+    const remoteIp = normalizeRemoteIp(socket.remoteAddress);
     this.activeSockets.add(socket);
+    if (remoteIp) {
+      this.activeSocketsByIp.set(remoteIp, (this.activeSocketsByIp.get(remoteIp) ?? 0) + 1);
+      this.opts.onClientChange?.('connect', remoteIp);
+    }
     this.opts.onStateChange?.('connected');
 
     let rxBuffer: Buffer = Buffer.alloc(0);
@@ -244,7 +261,7 @@ export class Hl7MllpEngine {
         return;
       }
 
-      this.opts.onRaw?.('IN', chunk);
+      this.opts.onRaw?.('IN', chunk, remoteIp);
       rxBuffer = Buffer.concat([rxBuffer, chunk]);
 
       while (true) {
@@ -263,7 +280,7 @@ export class Hl7MllpEngine {
         rxBuffer = rxBuffer.subarray(endIdx + 2);
 
         pendingTasks += 1;
-        void this.processMessage(socket, rawMsg).finally(() => {
+        void this.processMessage(socket, rawMsg, remoteIp).finally(() => {
           pendingTasks -= 1;
           maybeGracefulEnd();
         });
@@ -276,16 +293,25 @@ export class Hl7MllpEngine {
 
     socket.on('close', () => {
       this.activeSockets.delete(socket);
+      if (remoteIp) {
+        const nextCount = Math.max(0, (this.activeSocketsByIp.get(remoteIp) ?? 1) - 1);
+        if (nextCount === 0) {
+          this.activeSocketsByIp.delete(remoteIp);
+        } else {
+          this.activeSocketsByIp.set(remoteIp, nextCount);
+        }
+        this.opts.onClientChange?.('disconnect', remoteIp);
+      }
       if (this.activeSockets.size === 0 && !this.stopped) {
         this.opts.onStateChange?.(this.opts.mode === 'tcp-client' ? 'disconnected' : 'listening');
       }
     });
   }
 
-  private async processMessage(socket: net.Socket, rawMsg: string): Promise<void> {
+  private async processMessage(socket: net.Socket, rawMsg: string, remoteIp: string): Promise<void> {
     const parsed = parseHl7Message(rawMsg);
     try {
-      const customReply = await this.opts.onMessage(parsed);
+      const customReply = await this.opts.onMessage(parsed, remoteIp);
       if (customReply === null) {
         return;
       }
@@ -307,7 +333,7 @@ export class Hl7MllpEngine {
       }
       for (const replyText of replies) {
         const framed = wrapMllp(replyText);
-        this.opts.onRaw?.('OUT', framed);
+        this.opts.onRaw?.('OUT', framed, remoteIp);
         socket.write(framed);
       }
     } catch (err) {
@@ -320,7 +346,7 @@ export class Hl7MllpEngine {
         this.opts.receivingFacility
       );
       const framed = wrapMllp(nack);
-      this.opts.onRaw?.('OUT', framed);
+      this.opts.onRaw?.('OUT', framed, remoteIp);
       socket.write(framed);
     }
   }

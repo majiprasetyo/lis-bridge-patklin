@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import test from 'node:test';
+import { LisBridgeApp } from '../src/bridge.ts';
 import {
   buildSdBiosensorF200Ack,
   parseSdBiosensorF200Message,
 } from '../src/drivers/sdbiosensor-f200.ts';
 import { Hl7MllpEngine, MLLP, parseHl7Message, wrapMllp } from '../src/engines/hl7-mllp.ts';
-import type { InstrumentConfig, TestMappingsConfig } from '../src/types.ts';
+import type { AppConfig, InstrumentConfig, TestMappingsConfig } from '../src/types.ts';
 
 const INST: InstrumentConfig = {
   id: 'sdbiosensor-f200-1',
@@ -182,5 +183,99 @@ test('Hl7MllpEngine gracefulCloseAfterAck handles F200/F2400 shutdown(SD_SEND) a
     );
   } finally {
     await engine.stop();
+  }
+});
+
+test('LisBridgeApp shares one TCP port across 3 SD Biosensor F200 devices and routes by remoteIp/deviceSerial', async () => {
+  const port = 15298;
+  const cfg: AppConfig = {
+    lis: {
+      mode: 'generic',
+      resultEndpointUrl: 'http://127.0.0.1:1/unused',
+      orderQueryEndpointUrl: '',
+      apiKey: '',
+      timeoutMs: 1000,
+      retryIntervalMs: 60000,
+      maxRetries: 1,
+      forwardQcResults: false,
+    },
+    web: { host: '127.0.0.1', port: 0 },
+    instruments: [
+      {
+        id: 'sdbiosensor-f200-1',
+        name: 'SD Biosensor F200 #1',
+        driver: 'sdbiosensor-f200',
+        enabled: true,
+        transport: 'tcp-server',
+        host: '127.0.0.1',
+        port,
+        options: { remoteIp: '192.168.10.50', deviceSerial: 'FA20FAITG1344' },
+      },
+      {
+        id: 'sdbiosensor-f200-2',
+        name: 'SD Biosensor F200 #2',
+        driver: 'sdbiosensor-f200',
+        enabled: true,
+        transport: 'tcp-server',
+        host: '127.0.0.1',
+        port,
+        options: { remoteIp: '192.168.10.51', deviceSerial: 'FA20FBITG9891' },
+      },
+      {
+        id: 'sdbiosensor-f200-3',
+        name: 'SD Biosensor F200 #3',
+        driver: 'sdbiosensor-f200',
+        enabled: true,
+        transport: 'tcp-server',
+        host: '127.0.0.1',
+        port,
+        options: { remoteIp: '192.168.10.52', deviceSerial: 'FA20FBITG9327' },
+      },
+    ],
+  };
+
+  const app = new LisBridgeApp(cfg, MAPPINGS, ':memory:');
+  await app.start();
+
+  const sendMsg = (sendingApp: string, ctrlId: string, sampleId: string) =>
+    new Promise<string>((resolve, reject) => {
+      const msg = [
+        `MSH|^~\\&|${sendingApp}||||20261218100000+0700||ORU^R01^ORU_R01|${ctrlId}|P|2.6|||AL|NE||UNICODE UTF-8`,
+        `PID|||${sampleId}||^^^^^^U`,
+        `OBR|1|guid-${ctrlId}^${sendingApp}^GUID|guid-${ctrlId}^${sendingApp}^GUID|55454-3^Hemoglobin A1c^LN`,
+        `OBX|1|NM|55454-3^Hemoglobin A1c^LN|1.0.0.7|6.4|%^Percent^NGSP|[4.0;15.0]||||F`,
+      ].join('\r');
+      const chunks: Buffer[] = [];
+      const client = net.createConnection({ host: '127.0.0.1', port }, () => {
+        client.write(wrapMllp(msg));
+        client.end();
+      });
+      client.on('data', (c) => chunks.push(c));
+      client.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      client.on('error', reject);
+    });
+
+  try {
+    const statusesBefore = app.getStatuses();
+    assert.equal(statusesBefore.length, 3);
+    assert.ok(statusesBefore[0].endpoint.includes('192.168.10.50'));
+    assert.ok(statusesBefore[1].endpoint.includes('192.168.10.51'));
+    assert.ok(statusesBefore[2].endpoint.includes('192.168.10.52'));
+
+    const ack2 = await sendMsg('FA20FBITG9891^c430ca1477650000^EUI-64', '{m-2}', 'PASIEN-F2');
+    const ack3 = await sendMsg('FA20FBITG9327^c430ca1474d90000^EUI-64', '{m-3}', 'PASIEN-F3');
+    assert.ok(ack2.includes('MSA|CA|{m-2}'));
+    assert.ok(ack3.includes('MSA|CA|{m-3}'));
+
+    const statusesAfter = app.getStatuses();
+    assert.equal(statusesAfter.find((s) => s.id === 'sdbiosensor-f200-1')?.messagesReceived, 0);
+    assert.equal(statusesAfter.find((s) => s.id === 'sdbiosensor-f200-2')?.messagesReceived, 1);
+    assert.equal(statusesAfter.find((s) => s.id === 'sdbiosensor-f200-3')?.messagesReceived, 1);
+
+    const stored = app.store.listResults(10);
+    assert.equal(stored.find((r) => r.sample_id === 'PASIEN-F2')?.instrument_id, 'sdbiosensor-f200-2');
+    assert.equal(stored.find((r) => r.sample_id === 'PASIEN-F3')?.instrument_id, 'sdbiosensor-f200-3');
+  } finally {
+    await app.stop();
   }
 });
