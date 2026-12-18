@@ -132,6 +132,84 @@
     }
     .hidden { display: none; }
     .meta { color: var(--muted); font-size: 0.78rem; margin-top: 6px; }
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 12px;
+      padding: 10px 12px;
+      background: #0b1220;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .filter-bar input, .filter-bar select {
+      width: auto;
+      padding: 6px 9px;
+      font-size: 0.82rem;
+    }
+    .preset-btn {
+      background: #1e293b;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      cursor: pointer;
+      font-size: 0.78rem;
+      font-weight: 600;
+    }
+    .preset-btn.active {
+      background: var(--blue);
+      color: #0b1220;
+      border-color: var(--blue);
+    }
+    .pager {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 0;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    .pager-btns {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .pager button {
+      background: #1e293b;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 10px;
+      cursor: pointer;
+      font-size: 0.8rem;
+      font-weight: 600;
+    }
+    .pager button:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+    .param-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 6px;
+      max-width: 520px;
+    }
+    .param-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      background: #0b1220;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 2px 6px;
+      font-size: 0.77rem;
+      white-space: nowrap;
+    }
   </style>
 </head>
 <body>
@@ -170,19 +248,43 @@
         </div>
       </div>
       <div id="hemSummaryBox" class="hidden" style="margin-bottom:14px;padding:10px 12px;border-radius:8px;background:#0b1220;border:1px solid var(--border);font-size:0.84rem;"></div>
+      <div class="filter-bar">
+        <div style="display:flex;gap:4px;flex-wrap:wrap;">
+          <button id="presetToday" class="preset-btn active" onclick="setDatePreset('today')">Hari Ini</button>
+          <button id="presetYesterday" class="preset-btn" onclick="setDatePreset('yesterday')">Kemarin</button>
+          <button id="preset7d" class="preset-btn" onclick="setDatePreset('7d')">7 Hari</button>
+          <button id="presetAll" class="preset-btn" onclick="setDatePreset('all')">Semua</button>
+        </div>
+        <input id="filterFrom" type="date" title="Dari tanggal" onchange="onFilterChanged(true)" />
+        <span class="meta" style="margin:0">s/d</span>
+        <input id="filterTo" type="date" title="Sampai tanggal" onchange="onFilterChanged(true)" />
+        <select id="filterInstrument" onchange="onFilterChanged(false)">
+          <option value="">Semua Alat</option>
+        </select>
+        <select id="filterStatus" onchange="onFilterChanged(false)">
+          <option value="">Semua Status</option>
+          <option value="SENT">SENT</option>
+          <option value="PENDING">PENDING</option>
+          <option value="FAILED">FAILED</option>
+          <option value="SKIPPED_QC">QC ONLY</option>
+        </select>
+        <input id="filterQuery" type="search" placeholder="Cari Sample ID / Nama..." style="min-width:190px;flex:1;" oninput="onSearchInput()" />
+      </div>
+      <div class="pager" id="pagerTop"></div>
       <table>
         <thead>
           <tr>
-            <th>Waktu</th>
-            <th>Alat</th>
-            <th>Sample ID</th>
+            <th style="width:140px">Waktu</th>
+            <th style="width:145px">Alat</th>
+            <th style="width:160px">Sample ID</th>
             <th>Parameter & Hasil</th>
-            <th>Status LIS</th>
-            <th>Aksi</th>
+            <th style="width:170px">Status LIS</th>
+            <th style="width:130px">Aksi</th>
           </tr>
         </thead>
         <tbody id="resultsBody"></tbody>
       </table>
+      <div class="pager" id="pagerBottom"></div>
     </section>
 
     <section id="tab-raw" class="card hidden">
@@ -241,6 +343,117 @@
 
   <script>
     let currentTab = 'results';
+    let resultsPage = 1;
+    let resultsPageSize = 25;
+    let resultsTotalPages = 1;
+    let activePreset = 'today';
+    let searchTimer = null;
+    let instrumentsLoaded = false;
+
+    function localYmd(d) {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return y + '-' + m + '-' + day;
+    }
+
+    function updatePresetButtons() {
+      const map = {
+        today: 'presetToday',
+        yesterday: 'presetYesterday',
+        '7d': 'preset7d',
+        all: 'presetAll'
+      };
+      Object.entries(map).forEach(([key, id]) => {
+        const el = document.getElementById(id);
+        if (el) el.classList.toggle('active', activePreset === key);
+      });
+    }
+
+    function setDatePreset(preset) {
+      activePreset = preset;
+      const now = new Date();
+      const fromEl = document.getElementById('filterFrom');
+      const toEl = document.getElementById('filterTo');
+      if (preset === 'today') {
+        const t = localYmd(now);
+        fromEl.value = t;
+        toEl.value = t;
+      } else if (preset === 'yesterday') {
+        const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+        const ys = localYmd(y);
+        fromEl.value = ys;
+        toEl.value = ys;
+      } else if (preset === '7d') {
+        const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+        fromEl.value = localYmd(start);
+        toEl.value = localYmd(now);
+      } else {
+        fromEl.value = '';
+        toEl.value = '';
+      }
+      updatePresetButtons();
+      resultsPage = 1;
+      refreshAll();
+    }
+
+    function onFilterChanged(isDateManual) {
+      if (isDateManual) {
+        activePreset = 'custom';
+        updatePresetButtons();
+      }
+      resultsPage = 1;
+      refreshAll();
+    }
+
+    function onSearchInput() {
+      if (searchTimer) clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        resultsPage = 1;
+        refreshAll();
+      }, 250);
+    }
+
+    function goPage(p) {
+      resultsPage = Math.max(1, Math.min(resultsTotalPages, p));
+      refreshAll();
+    }
+
+    function changePageSize(val) {
+      resultsPageSize = Number(val) || 25;
+      resultsPage = 1;
+      refreshAll();
+    }
+
+    function renderPagerHtml(total, page, pageSize, totalPages) {
+      const start = total === 0 ? 0 : (page - 1) * pageSize + 1;
+      const end = Math.min(total, page * pageSize);
+      return `
+        <div>Menampilkan <strong>${start}–${end}</strong> dari <strong>${total}</strong> hasil (Halaman <strong>${page}</strong> / ${totalPages})</div>
+        <div class="pager-btns">
+          <label style="display:inline-flex;align-items:center;gap:4px;">
+            Per halaman:
+            <select style="width:auto;padding:4px 6px;font-size:0.8rem;" onchange="changePageSize(this.value)">
+              <option value="25" ${pageSize === 25 ? 'selected' : ''}>25</option>
+              <option value="50" ${pageSize === 50 ? 'selected' : ''}>50</option>
+              <option value="100" ${pageSize === 100 ? 'selected' : ''}>100</option>
+            </select>
+          </label>
+          <button onclick="goPage(1)" ${page <= 1 ? 'disabled' : ''}>&laquo; Awal</button>
+          <button onclick="goPage(${page - 1})" ${page <= 1 ? 'disabled' : ''}>&lsaquo; Sebelumnya</button>
+          <button onclick="goPage(${page + 1})" ${page >= totalPages ? 'disabled' : ''}>Berikutnya &rsaquo;</button>
+          <button onclick="goPage(${totalPages})" ${page >= totalPages ? 'disabled' : ''}>Akhir &raquo;</button>
+        </div>
+      `;
+    }
+
+    // Initialize default date filter to today
+    (function initDefaultDates() {
+      const today = localYmd(new Date());
+      document.getElementById('filterFrom').value = today;
+      document.getElementById('filterTo').value = today;
+      updatePresetButtons();
+    })();
 
     function esc(s) {
       return String(s ?? '')
@@ -375,13 +588,44 @@
         </div>
       `).join('');
 
+      if (!instrumentsLoaded && Array.isArray(statusRes.instruments)) {
+        const sel = document.getElementById('filterInstrument');
+        const currentVal = sel.value;
+        sel.innerHTML = '<option value="">Semua Alat</option>' + statusRes.instruments
+          .map(inst => `<option value="${esc(inst.id)}">${esc(inst.name)}</option>`)
+          .join('');
+        sel.value = currentVal;
+        instrumentsLoaded = true;
+      }
+
       if (currentTab === 'results') {
-        const res = await fetch('/api/results?limit=30').then(r => r.json());
+        const params = new URLSearchParams();
+        params.set('page', String(resultsPage));
+        params.set('pageSize', String(resultsPageSize));
+        const dFrom = document.getElementById('filterFrom').value;
+        const dTo = document.getElementById('filterTo').value;
+        const inst = document.getElementById('filterInstrument').value;
+        const st = document.getElementById('filterStatus').value;
+        const q = document.getElementById('filterQuery').value.trim();
+        if (dFrom) params.set('dateFrom', dFrom);
+        if (dTo) params.set('dateTo', dTo);
+        if (inst) params.set('instrumentId', inst);
+        if (st) params.set('status', st);
+        if (q) params.set('q', q);
+
+        const res = await fetch('/api/results?' + params.toString()).then(r => r.json());
+        resultsPage = res.page || 1;
+        resultsTotalPages = res.totalPages || 1;
+        const pagerHtml = renderPagerHtml(res.total || 0, resultsPage, res.pageSize || resultsPageSize, resultsTotalPages);
+        document.getElementById('pagerTop').innerHTML = pagerHtml;
+        document.getElementById('pagerBottom').innerHTML = pagerHtml;
+
         document.getElementById('resultsBody').innerHTML = res.results.map(r => {
-          const itemsHtml = (r.payload.items || []).map(it =>
-            `<code>${esc(it.lisCode)}</code>: <strong>${esc(it.value)}</strong> ${esc(it.unit || '')}` +
-            (it.abnormalFlag ? ` <span class="badge b-amber">${esc(it.abnormalFlag)}</span>` : '')
-          ).join('<br/>');
+          const itemsHtml = '<div class="param-list">' + (r.payload.items || []).map(it =>
+            `<span class="param-chip"><code>${esc(it.lisCode)}</code>: <strong>${esc(it.value)}</strong>${it.unit ? ' ' + esc(it.unit) : ''}` +
+            (it.abnormalFlag && it.abnormalFlag !== 'N' ? ` <span class="badge b-amber">${esc(it.abnormalFlag)}</span>` : '') +
+            '</span>'
+          ).join('') + '</div>';
           return `
             <tr>
               <td>${new Date(r.created_at).toLocaleString('id-ID')}</td>
@@ -392,7 +636,7 @@
               <td>${r.outbox_id ? `<div style="display:flex;gap:6px;flex-wrap:wrap;"><button class="action" onclick="retryOutbox(${r.outbox_id})">Retry</button><button class="action" style="background:#f59e0b;" onclick="reassignOutbox(${r.outbox_id}, ${esc(JSON.stringify(r.sample_id || ''))})">Koreksi ID</button></div>` : '-'}</td>
             </tr>
           `;
-        }).join('') || '<tr><td colspan="6" class="meta">Belum ada hasil masuk.</td></tr>';
+        }).join('') || '<tr><td colspan="6" class="meta">Tidak ada hasil untuk filter/tanggal ini.</td></tr>';
       }
 
       if (currentTab === 'raw') {

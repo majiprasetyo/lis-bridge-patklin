@@ -101,6 +101,7 @@ export class BridgeStore {
 
       CREATE INDEX IF NOT EXISTS idx_raw_logs_created ON raw_logs(created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_lab_results_sample ON lab_results(sample_id);
+      CREATE INDEX IF NOT EXISTS idx_lab_results_created ON lab_results(created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_outbox_status ON outbox_queue(status, next_retry_at);
     `);
   }
@@ -301,6 +302,92 @@ export class BridgeStore {
       .all(limit) as unknown as Array<
       StoredLabResult & { outbox_status: string; outbox_id: number; attempts: number; last_error: string | null }
     >;
+  }
+
+  listResultsPaginated(options: {
+    page?: number;
+    pageSize?: number;
+    dateFrom?: string;
+    dateTo?: string;
+    instrumentId?: string;
+    status?: string;
+    q?: string;
+  } = {}): {
+    rows: Array<StoredLabResult & { outbox_status: string; outbox_id: number; attempts: number; last_error: string | null }>;
+    total: number;
+    page: number;
+    pageSize: number;
+    totalPages: number;
+  } {
+    const pageSize = Math.max(1, Math.min(200, Math.floor(options.pageSize ?? 25) || 25));
+    const requestedPage = Math.max(1, Math.floor(options.page ?? 1) || 1);
+
+    const where: string[] = [];
+    const params: Array<string | number> = [];
+
+    const parseYmd = (s: string): [number, number, number] | null => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s.trim());
+      return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+    };
+
+    if (options.dateFrom) {
+      const p = parseYmd(options.dateFrom);
+      if (p) {
+        where.push('r.created_at >= ?');
+        params.push(new Date(p[0], p[1] - 1, p[2], 0, 0, 0, 0).toISOString());
+      }
+    }
+    if (options.dateTo) {
+      const p = parseYmd(options.dateTo);
+      if (p) {
+        where.push('r.created_at <= ?');
+        params.push(new Date(p[0], p[1] - 1, p[2], 23, 59, 59, 999).toISOString());
+      }
+    }
+    if (options.instrumentId) {
+      where.push('r.instrument_id = ?');
+      params.push(options.instrumentId);
+    }
+    if (options.status) {
+      where.push('o.status = ?');
+      params.push(options.status);
+    }
+    if (options.q && options.q.trim()) {
+      const like = `%${options.q.trim()}%`;
+      where.push('(r.sample_id LIKE ? OR COALESCE(r.patient_name, \'\') LIKE ? OR COALESCE(r.patient_id, \'\') LIKE ?)');
+      params.push(like, like, like);
+    }
+
+    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+
+    const countRow = this.db
+      .prepare(`
+        SELECT COUNT(*) AS cnt
+        FROM lab_results r
+        LEFT JOIN outbox_queue o ON o.result_id = r.id
+        ${whereSql}
+      `)
+      .get(...params) as { cnt: number };
+
+    const total = Number(countRow?.cnt ?? 0);
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const page = Math.min(requestedPage, totalPages);
+    const offset = (page - 1) * pageSize;
+
+    const rows = this.db
+      .prepare(`
+        SELECT r.*, o.status AS outbox_status, o.id AS outbox_id, o.attempts, o.last_error
+        FROM lab_results r
+        LEFT JOIN outbox_queue o ON o.result_id = r.id
+        ${whereSql}
+        ORDER BY r.id DESC
+        LIMIT ? OFFSET ?
+      `)
+      .all(...params, pageSize, offset) as unknown as Array<
+      StoredLabResult & { outbox_status: string; outbox_id: number; attempts: number; last_error: string | null }
+    >;
+
+    return { rows, total, page, pageSize, totalPages };
   }
 
   listHematologyResults(limit = 5000): StoredLabResult[] {

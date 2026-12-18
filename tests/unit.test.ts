@@ -476,4 +476,66 @@ describe('LIS Bridge Unit Tests (Protocol Parsers, Builders, SQLite Store)', () 
     assert.equal(res2[0].items[0].lisCode, 'LED');
     assert.equal(res2[0].items[0].value, '24');
   });
+
+  it('BridgeStore.listResultsPaginated filters by date range, instrument, status, search query, and paginates', () => {
+    const store = new BridgeStore(':memory:');
+    const mk = (id: string, instId: string, sampleId: string) => ({
+      instrumentId: instId,
+      instrumentName: instId,
+      driver: 'mindray-bc20s-30s' as const,
+      protocol: 'HL7-MLLP',
+      receivedAt: new Date().toISOString(),
+      sampleId,
+      isQc: false,
+      comments: [],
+      deviceMetadata: { tag: id },
+      items: [{ rawCode: 'HGB', lisCode: 'HB', name: 'Hemoglobin', value: '13.0', unit: 'g/dL', valueType: 'numeric' as const, unmapped: false }],
+    });
+
+    const r1 = store.saveLabResult(mk('1', 'mindray-bc20s-30s-1', 'BUDI 001'), false);
+    const r2 = store.saveLabResult(mk('2', 'mindray-bc20s-30s-1', 'SITI 002'), false);
+    const r3 = store.saveLabResult(mk('3', 'mindray-ua600-1', '01'), false);
+    store.markOutboxSent(r1.outboxId);
+    store.markOutboxRetry(r2.outboxId, 3, 3, 'Not found', 1000);
+
+    // Backdate r1 to yesterday in SQLite to test date filtering
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    const ymd = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const todayStr = ymd(new Date());
+    const yesterdayStr = ymd(yesterday);
+
+    (store as any).db
+      .prepare('UPDATE lab_results SET created_at = ? WHERE id = ?')
+      .run(yesterday.toISOString(), r1.resultId);
+
+    const todayOnly = store.listResultsPaginated({ dateFrom: todayStr, dateTo: todayStr, page: 1, pageSize: 1 });
+    assert.equal(todayOnly.total, 2);
+    assert.equal(todayOnly.totalPages, 2);
+    assert.equal(todayOnly.rows.length, 1);
+    assert.equal(todayOnly.rows[0].sample_id, '01');
+
+    const todayPage2 = store.listResultsPaginated({ dateFrom: todayStr, dateTo: todayStr, page: 2, pageSize: 1 });
+    assert.equal(todayPage2.rows[0].sample_id, 'SITI 002');
+
+    const yesterdayOnly = store.listResultsPaginated({ dateFrom: yesterdayStr, dateTo: yesterdayStr });
+    assert.equal(yesterdayOnly.total, 1);
+    assert.equal(yesterdayOnly.rows[0].sample_id, 'BUDI 001');
+    assert.equal(yesterdayOnly.rows[0].outbox_status, 'SENT');
+
+    const failedOnly = store.listResultsPaginated({ status: 'FAILED' });
+    assert.equal(failedOnly.total, 1);
+    assert.equal(failedOnly.rows[0].sample_id, 'SITI 002');
+
+    const searchBudi = store.listResultsPaginated({ q: 'budi' });
+    assert.equal(searchBudi.total, 1);
+    assert.equal(searchBudi.rows[0].sample_id, 'BUDI 001');
+
+    const uaOnly = store.listResultsPaginated({ instrumentId: 'mindray-ua600-1' });
+    assert.equal(uaOnly.total, 1);
+    assert.equal(uaOnly.rows[0].sample_id, '01');
+
+    store.close();
+  });
 });

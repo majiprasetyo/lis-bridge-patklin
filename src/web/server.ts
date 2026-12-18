@@ -134,13 +134,34 @@ export class WebDashboardServer {
         }
 
         if (req.method === 'GET' && url.pathname === '/api/results') {
-          const limit = Math.min(200, Number(url.searchParams.get('limit') ?? 50));
+          const page = Number(url.searchParams.get('page') ?? 1) || 1;
+          const rawPageSize = url.searchParams.get('pageSize') ?? url.searchParams.get('limit') ?? '25';
+          const pageSize = Math.max(1, Math.min(200, Number(rawPageSize) || 25));
           const instrumentId = url.searchParams.get('instrumentId') || undefined;
-          const rows = this.app.store.listResults(limit, instrumentId).map((r) => ({
+          const dateFrom = url.searchParams.get('dateFrom') || undefined;
+          const dateTo = url.searchParams.get('dateTo') || undefined;
+          const status = url.searchParams.get('status') || undefined;
+          const q = url.searchParams.get('q') || undefined;
+          const paged = this.app.store.listResultsPaginated({
+            page,
+            pageSize,
+            dateFrom,
+            dateTo,
+            instrumentId,
+            status,
+            q,
+          });
+          const rows = paged.rows.map((r) => ({
             ...r,
             payload: JSON.parse(r.payload_json),
           }));
-          sendJson(req, res, 200, { results: rows });
+          sendJson(req, res, 200, {
+            results: rows,
+            total: paged.total,
+            page: paged.page,
+            pageSize: paged.pageSize,
+            totalPages: paged.totalPages,
+          });
           return;
         }
 
