@@ -6,6 +6,7 @@ import { LisForwarder } from '../src/lis/forwarder.ts';
 import {
   McuHajiAdapter,
   comparePersonNames,
+  formatCompactMcuHajiBarcode,
   formatMcuHajiValue,
   mapToMcuHajiFlag,
   parseCompactMcuHajiBarcode,
@@ -1103,6 +1104,8 @@ test('Compact 12-digit MCU Haji 2 JPP barcode (trailing 2, e.g. 144823120052) lo
   assert.deepEqual(parseCompactMcuHajiBarcode('1448181201801'), {
     nomorRegistrasi: 'MCU-1448-1812-018',
   });
+  assert.equal(formatCompactMcuHajiBarcode('MCU-1448-2312-008', false), '14482312008');
+  assert.equal(formatCompactMcuHajiBarcode('MCU-1448-2312-005', true), '144823120052');
 
   const posted: Array<Record<string, unknown>> = [];
   const server = http.createServer(async (req, res) => {

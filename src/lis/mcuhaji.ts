@@ -495,6 +495,24 @@ export function parseCompactMcuHajiSampleId(sampleId: string): string | null {
   return parseCompactMcuHajiBarcode(sampleId)?.nomorRegistrasi ?? null;
 }
 
+/**
+ * Formats a full MCU Haji registration number (e.g. "MCU-1448-2312-005") into the
+ * compact physical tube barcode printed by Base44:
+ *  - Regular morning tube: "14482312005" (11 digits)
+ *  - 2 JPP tube (when only Glukosa 2 Jam PP remains): "144823120052" (12 digits, trailing "2")
+ */
+export function formatCompactMcuHajiBarcode(nomorRegistrasi: string, is2ppOnly = false): string {
+  const m = /^(?:MCU|PM)-(1[45]\d{2})-(\d{4})-(\d{3})$/i.exec(nomorRegistrasi.trim());
+  if (!m) return nomorRegistrasi.trim();
+  const base = `${m[1]}${m[2]}${m[3]}`;
+  return is2ppOnly ? `${base}2` : base;
+}
+
+const CHEMISTRY_LIS_CODES = new Set([
+  'GDP', 'GDS', 'G2PP', 'CHOL', 'TG', 'HDL', 'LDL',
+  'UREUM', 'KREA', 'AU', 'SGOT', 'SGPT', 'TP', 'ALB', 'BILT', 'BILD', 'ALP', 'GGT',
+]);
+
 export function parseNameAndSeqSampleId(sampleId: string): {
   namePart: string;
   seqDigits?: string;
@@ -1328,8 +1346,12 @@ export class McuHajiAdapter {
             const firstName = nameParts.length > 1 ? nameParts.slice(0, -1).join(' ') : '';
             const genderRaw = jemaah?.jenis_kelamin;
 
+            const pendingChemCodes = lisTestCodes.filter((c) => CHEMISTRY_LIS_CODES.has(c));
+            const is2ppOnly = pendingChemCodes.length === 1 && pendingChemCodes[0] === 'G2PP';
+            const compactBarcode = formatCompactMcuHajiBarcode(pendaftaran.nomor_registrasi, is2ppOnly);
+
             return {
-              sampleId: pendaftaran.nomor_registrasi,
+              sampleId: compactBarcode,
               patientId: pendaftaran.nomor_registrasi || pendaftaran.jemaah_id,
               patientFirstName: firstName,
               patientLastName: lastName,
