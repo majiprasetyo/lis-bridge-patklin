@@ -446,34 +446,53 @@ export type GlucosePhaseHint = 'GDP' | 'G2PP' | 'GDS';
  */
 /**
  * Barcode label ringkas MCU Haji (tanpa awalan "MCU-" dan/atau tanpa tanda hubung):
- *  - "14481812018"       -> "MCU-1448-1812-018" (tahun Hijriyah 14xx + DDMM + 3 digit urut)
- *  - "1448181201801"     -> "MCU-1448-1812-018" (dengan 2 digit nomor tabung di belakang)
- *  - "14481812018SERUM"  -> "MCU-1448-1812-018" (dengan akhiran tipe spesimen)
- *  - "1448-1812-018"     -> "MCU-1448-1812-018"
- *  - "448-1812-018"      -> "MCU-1448-1812-018" (jika awalan "MCU-1" terpotong pada barcode/ketikan)
+ *  - "14481812018"       -> { nomorRegistrasi: "MCU-1448-1812-018" }
+ *  - "144823120052"      -> { nomorRegistrasi: "MCU-1448-2312-005", glucosePhase: "G2PP" } (akhiran 1 digit "2" = Glukosa 2 Jam PP)
+ *  - "14482312005-2PP"   -> { nomorRegistrasi: "MCU-1448-2312-005", glucosePhase: "G2PP" }
+ *  - "1448181201801"     -> { nomorRegistrasi: "MCU-1448-1812-018" } (2 digit nomor tabung)
+ *  - "14481812018SERUM"  -> { nomorRegistrasi: "MCU-1448-1812-018" }
+ *  - "1448-1812-018" / "448-1812-018" -> { nomorRegistrasi: "MCU-1448-1812-018" }
  * Mengembalikan null bila bukan format MCU Haji atau tanggal DDMM tidak sah.
  */
-export function parseCompactMcuHajiSampleId(sampleId: string): string | null {
+export function parseCompactMcuHajiBarcode(
+  sampleId: string
+): { nomorRegistrasi: string; glucosePhase?: 'G2PP' } | null {
   const id = sampleId.trim().toUpperCase();
   if (!id || /^(MCU|PM|LK)-/i.test(id)) return null;
 
-  // 1. Format ber-strip tanpa awalan MCU-: "1448-1812-018" atau "448-1812-018" (+ opsional "-SERUM" atau spasi + nama)
-  const dashed = /^(1[45]\d{2}|[45]\d{2})-(\d{2})(\d{2})-(\d{3})(?:-[A-Z0-9]+|\s+.*)?$/.exec(id);
+  const is2ppTag = (tail: string | undefined): boolean => {
+    if (!tail) return false;
+    const t = tail.trim();
+    return /^2(?:\s+.*)?$/.test(t) || /^-?(?:G?2J?PP)(?:\s+.*)?$/i.test(t) || /\b(?:G?2J?PP)\b/i.test(t);
+  };
+
+  // 1. Format ber-strip tanpa awalan MCU-: "1448-1812-018" atau "448-1812-018" (+ opsional "-2PP" / "-SERUM" / spasi + nama)
+  const dashed = /^(1[45]\d{2}|[45]\d{2})-(\d{2})(\d{2})-(\d{3})(?:(-[A-Z0-9]+|\s+.*))?$/.exec(id);
   if (dashed) {
     const hijri = dashed[1].length === 3 ? `1${dashed[1]}` : dashed[1];
     const day = Number(dashed[2]);
     const month = Number(dashed[3]);
     if (day < 1 || day > 31 || month < 1 || month > 12) return null;
-    return `MCU-${hijri}-${dashed[2]}${dashed[3]}-${dashed[4]}`;
+    const nomorRegistrasi = `MCU-${hijri}-${dashed[2]}${dashed[3]}-${dashed[4]}`;
+    return is2ppTag(dashed[5]) ? { nomorRegistrasi, glucosePhase: 'G2PP' } : { nomorRegistrasi };
   }
 
-  // 2. Format angka ringkas tanpa strip: "14481812018" (+ opsional 2 digit tabung / akhiran spesimen / spasi + nama)
-  const compact = /^(1[45]\d{2})(\d{2})(\d{2})(\d{3})(?:\d{2}|-?[A-Z][A-Z0-9-]*|\s+.*)?$/.exec(id);
+  // 2. Format angka ringkas tanpa strip:
+  //    - 11 digit: "14482312005" (normal)
+  //    - 12 digit berakhiran "2": "144823120052" (khusus tabung Glukosa 2 Jam PP)
+  //    - 13 digit (2 digit tabung): "1448181201801"
+  //    - Akhiran kode spesimen / 2PP / spasi + nama: "14482312005-2PP", "14482312005 EUIS 005"
+  const compact = /^(1[45]\d{2})(\d{2})(\d{2})(\d{3})(2(?:\s+.*)?|-?G?2J?PP(?:\s+.*)?|\d{2}|-?[A-Z][A-Z0-9-]*|\s+.*)?$/.exec(id);
   if (!compact) return null;
   const day = Number(compact[2]);
   const month = Number(compact[3]);
   if (day < 1 || day > 31 || month < 1 || month > 12) return null;
-  return `MCU-${compact[1]}-${compact[2]}${compact[3]}-${compact[4]}`;
+  const nomorRegistrasi = `MCU-${compact[1]}-${compact[2]}${compact[3]}-${compact[4]}`;
+  return is2ppTag(compact[5]) ? { nomorRegistrasi, glucosePhase: 'G2PP' } : { nomorRegistrasi };
+}
+
+export function parseCompactMcuHajiSampleId(sampleId: string): string | null {
+  return parseCompactMcuHajiBarcode(sampleId)?.nomorRegistrasi ?? null;
 }
 
 export function parseNameAndSeqSampleId(sampleId: string): {
@@ -922,7 +941,9 @@ export class McuHajiAdapter {
     let skippedLockedCount = 0;
     const nowIso = new Date().toISOString();
     const targetStatus = cfg.mcuHajiResultStatus ?? 'Draft';
-    const { glucosePhase } = parseNameAndSeqSampleId(msg.sampleId);
+    const compactBarcodeInfo = parseCompactMcuHajiBarcode(msg.sampleId);
+    const { glucosePhase: nameGlucosePhase } = parseNameAndSeqSampleId(msg.sampleId);
+    const glucosePhase = compactBarcodeInfo?.glucosePhase ?? nameGlucosePhase;
 
     const resolveEffectiveMcuKode = (mi: McuHajiPemeriksaanItem): string => {
       const direct = (mi.kode ?? '').trim().toUpperCase();
@@ -1214,11 +1235,14 @@ export class McuHajiAdapter {
     );
     const mcuItems = extractList<McuHajiPemeriksaanItem>(itemsRes.json);
     const pendingItems = mcuItems.filter((mi) => ITEM_UPDATABLE_STATUSES.has((mi.status ?? '').trim()));
+    const compactBarcodeInfo = parseCompactMcuHajiBarcode(cleanId);
+    const is2ppTube = compactBarcodeInfo?.glucosePhase === 'G2PP';
 
     const lisTestCodes: string[] = [];
     const seen = new Set<string>();
     for (const mi of pendingItems) {
       const lisCode = mapMcuItemToLisCode(mi);
+      if (is2ppTube && lisCode !== 'G2PP') continue;
       if (lisCode && !seen.has(lisCode)) {
         seen.add(lisCode);
         lisTestCodes.push(lisCode);

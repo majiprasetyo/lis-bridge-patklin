@@ -8,6 +8,7 @@ import {
   comparePersonNames,
   formatMcuHajiValue,
   mapToMcuHajiFlag,
+  parseCompactMcuHajiBarcode,
   parseCompactMcuHajiSampleId,
   parseNameAndSeqSampleId,
   pickGenderNormalRange,
@@ -1081,6 +1082,134 @@ test('Compact MCU Haji barcodes (14481812018 / 448-1812-018) resolve MCU-1448-18
     assert.equal(posted[0].registration_number, 'MCU-1448-1812-018');
     assert.equal(posted[0].patient_name, 'ANTON PELITA NUGROHO');
     assert.equal(posted[0].result_value, '185,0');
+  } finally {
+    store.close();
+    server.close();
+  }
+});
+
+test('Compact 12-digit MCU Haji 2 JPP barcode (trailing 2, e.g. 144823120052) locks delivery to KIM-002 (Glukosa 2 Jam PP) and returns only Glu-G in BS-240 worklist', async () => {
+  assert.deepEqual(parseCompactMcuHajiBarcode('144823120052'), {
+    nomorRegistrasi: 'MCU-1448-2312-005',
+    glucosePhase: 'G2PP',
+  });
+  assert.deepEqual(parseCompactMcuHajiBarcode('14482312005-2PP'), {
+    nomorRegistrasi: 'MCU-1448-2312-005',
+    glucosePhase: 'G2PP',
+  });
+  assert.deepEqual(parseCompactMcuHajiBarcode('14482312005'), {
+    nomorRegistrasi: 'MCU-1448-2312-005',
+  });
+  assert.deepEqual(parseCompactMcuHajiBarcode('1448181201801'), {
+    nomorRegistrasi: 'MCU-1448-1812-018',
+  });
+
+  const posted: Array<Record<string, unknown>> = [];
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const q = url.searchParams.get('q') ? JSON.parse(url.searchParams.get('q')!) : {};
+    let body: Record<string, unknown> = {};
+    if (req.method === 'POST' || req.method === 'PUT') {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    }
+    res.setHeader('content-type', 'application/json');
+    if (req.method === 'GET' && url.pathname === '/api/entities/Sample') return res.end('[]');
+    if (req.method === 'GET' && url.pathname === '/api/entities/PendaftaranMCU') {
+      if (q.nomor_registrasi === 'MCU-1448-2312-005') {
+        return res.end(
+          JSON.stringify([
+            { id: 'p-05', jemaah_id: 'j-05', nomor_registrasi: 'MCU-1448-2312-005', status: 'Sudah Terdaftar' },
+          ])
+        );
+      }
+      return res.end('[]');
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/JemaahHaji/j-05') {
+      return res.end(JSON.stringify({ id: 'j-05', nama_jemaah: 'EUIS SADIAH', jenis_kelamin: 'P' }));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/MasterTest') {
+      return res.end(
+        JSON.stringify([
+          { id: 'mt-gdp', kode: 'KIM-001', name: 'Glukosa Puasa', unit: 'mg/dL', category: 'Kimia Klinik' },
+          { id: 'mt-2pp', kode: 'KIM-002', name: 'Glukosa 2 Jam PP', unit: 'mg/dL', category: 'Kimia Klinik' },
+          { id: 'mt-chol', kode: 'KIM-004', name: 'Kolesterol Total', unit: 'mg/dL', category: 'Kimia Klinik' },
+        ])
+      );
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/MCUPemeriksaanItem') {
+      // ALL 3 still "Belum" -> 144823120052 MUST STILL pick ONLY KIM-002 (Glukosa 2 Jam PP) and NOT KIM-001 / KIM-004!
+      return res.end(
+        JSON.stringify([
+          { id: 'mi-gdp', pendaftaran_id: 'p-05', test_id: 'mt-gdp', kode: 'KIM-001', nama: 'Glukosa Puasa', status: 'Belum' },
+          { id: 'mi-2pp', pendaftaran_id: 'p-05', test_id: 'mt-2pp', kode: 'KIM-002', nama: 'Glukosa 2 Jam PP', status: 'Belum' },
+          { id: 'mi-chol', pendaftaran_id: 'p-05', test_id: 'mt-chol', kode: 'KIM-004', nama: 'Kolesterol Total', status: 'Belum' },
+        ])
+      );
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/TestResult') return res.end('[]');
+    if (req.method === 'POST' && url.pathname === '/api/entities/TestResult') {
+      posted.push(body);
+      return res.end(JSON.stringify({ id: 'tr-1', ...body }));
+    }
+    if (req.method === 'PUT') return res.end(JSON.stringify({ ok: true }));
+    res.end('[]');
+  });
+
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const port = (server.address() as { port: number }).port;
+  const store = new BridgeStore(':memory:');
+  try {
+    const forwarder = new LisForwarder(
+      {
+        mode: 'dual',
+        base44ApiBaseUrl: `http://127.0.0.1:${port}/api/entities`,
+        apiKey: 'k',
+        resultEndpointUrl: '',
+        orderQueryEndpointUrl: '',
+        timeoutMs: 3000,
+        retryIntervalMs: 5000,
+        maxRetries: 1,
+        forwardQcResults: false,
+      },
+      store,
+      {
+        'mindray-bs-chem': {
+          'GLU-G': { lisCode: 'GDS', lisCodeAliases: ['GDP', 'G2PP'], channelNo: '1', name: 'Glukosa' },
+          TC: { lisCode: 'CHOL', channelNo: '6', name: 'Kolesterol Total' },
+        },
+      }
+    );
+
+    // 1. BS-240 worklist query for 144823120052 -> ONLY returns Channel 1 (Glu-G), NOT Channel 6 (TC)!
+    const order = await forwarder.lookupOrderForSample('144823120052', 'mindray-bs-chem');
+    assert.ok(order);
+    assert.equal(order.sampleId, '144823120052');
+    assert.equal(order.patientId, 'MCU-1448-2312-005');
+    assert.deepEqual(order.tests, ['1']);
+
+    // 2. Result delivery for 144823120052 -> writes strictly to "Glukosa 2 Jam PP" (KIM-002), NEVER "Glukosa Puasa"!
+    store.saveLabResult(
+      {
+        instrumentId: 'mindray-bs-chem-1',
+        instrumentName: 'Mindray BS-240',
+        driver: 'mindray-bs-chem',
+        protocol: 'HL7-MLLP',
+        receivedAt: new Date().toISOString(),
+        sampleId: '144823120052',
+        isQc: false,
+        comments: [],
+        deviceMetadata: {},
+        items: [{ rawCode: 'Glu-G', lisCode: 'GDS', lisCodeAliases: ['GDP', 'G2PP'], name: 'Glukosa', value: '132.4', unit: 'mg/dL', valueType: 'numeric', unmapped: false }],
+      },
+      false
+    );
+    await forwarder.flushOnce();
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].registration_number, 'MCU-1448-2312-005');
+    assert.equal(posted[0].test_name, 'Glukosa 2 Jam PP');
+    assert.equal(posted[0].result_value, '132,4');
   } finally {
     store.close();
     server.close();
