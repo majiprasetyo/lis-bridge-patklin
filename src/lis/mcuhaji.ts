@@ -457,8 +457,8 @@ export function parseCompactMcuHajiSampleId(sampleId: string): string | null {
   const id = sampleId.trim().toUpperCase();
   if (!id || /^(MCU|PM|LK)-/i.test(id)) return null;
 
-  // 1. Format ber-strip tanpa awalan MCU-: "1448-1812-018" atau "448-1812-018" (+ opsional "-SERUM")
-  const dashed = /^(1[45]\d{2}|[45]\d{2})-(\d{2})(\d{2})-(\d{3})(?:-[A-Z0-9]+)?$/.exec(id);
+  // 1. Format ber-strip tanpa awalan MCU-: "1448-1812-018" atau "448-1812-018" (+ opsional "-SERUM" atau spasi + nama)
+  const dashed = /^(1[45]\d{2}|[45]\d{2})-(\d{2})(\d{2})-(\d{3})(?:-[A-Z0-9]+|\s+.*)?$/.exec(id);
   if (dashed) {
     const hijri = dashed[1].length === 3 ? `1${dashed[1]}` : dashed[1];
     const day = Number(dashed[2]);
@@ -467,8 +467,8 @@ export function parseCompactMcuHajiSampleId(sampleId: string): string | null {
     return `MCU-${hijri}-${dashed[2]}${dashed[3]}-${dashed[4]}`;
   }
 
-  // 2. Format angka ringkas tanpa strip: "14481812018" (+ opsional 2 digit tabung / akhiran spesimen)
-  const compact = /^(1[45]\d{2})(\d{2})(\d{2})(\d{3})(\d{2}|-?[A-Z][A-Z0-9-]*)?$/.exec(id);
+  // 2. Format angka ringkas tanpa strip: "14481812018" (+ opsional 2 digit tabung / akhiran spesimen / spasi + nama)
+  const compact = /^(1[45]\d{2})(\d{2})(\d{2})(\d{3})(?:\d{2}|-?[A-Z][A-Z0-9-]*|\s+.*)?$/.exec(id);
   if (!compact) return null;
   const day = Number(compact[2]);
   const month = Number(compact[3]);

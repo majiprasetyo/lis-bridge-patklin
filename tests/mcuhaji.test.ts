@@ -981,8 +981,9 @@ test('Compact MCU Haji barcodes (14481812018 / 448-1812-018) resolve MCU-1448-18
   assert.equal(parseCompactMcuHajiSampleId('14481812018'), 'MCU-1448-1812-018');
   assert.equal(parseCompactMcuHajiSampleId('1448181201801'), 'MCU-1448-1812-018');
   assert.equal(parseCompactMcuHajiSampleId('14481812018SERUM'), 'MCU-1448-1812-018');
+  assert.equal(parseCompactMcuHajiSampleId('14482312005 EUIS 005'), 'MCU-1448-2312-005');
   assert.equal(parseCompactMcuHajiSampleId('1448-1812-018'), 'MCU-1448-1812-018');
-  assert.equal(parseCompactMcuHajiSampleId('448-1812-018'), 'MCU-1448-1812-018');
+  assert.equal(parseCompactMcuHajiSampleId('448-1812-018 ANTON PELITA NUGROHO'), 'MCU-1448-1812-018');
   assert.equal(parseCompactMcuHajiSampleId('261217000201'), null); // LIS Umum compact barcode must stay null!
   assert.equal(parseCompactMcuHajiSampleId('14489999018'), null); // invalid DDMM
 
