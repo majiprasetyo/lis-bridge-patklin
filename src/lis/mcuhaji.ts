@@ -736,22 +736,20 @@ export class McuHajiAdapter {
 
     const allJemaah = await this.getAllJemaah(baseUrl, fetchJson);
     const exactMatches = allJemaah.filter((j) => normalizePersonName(j.nama_jemaah || '') === namePart);
-    const isExactOnly = exactMatches.length > 0;
-    const prefixMatches = isExactOnly
-      ? exactMatches
-      : allJemaah.filter((j) => {
-          const jName = normalizePersonName(j.nama_jemaah || '');
-          return (
-            jName.startsWith(`${namePart} `) ||
-            (jName.length >= 4 && namePart.startsWith(`${jName} `)) ||
-            matchesInitialAbbreviation(namePart, jName)
-          );
-        });
+    const exactIdSet = new Set(exactMatches.map((j) => j.id));
+    const nonExactPrefixMatches = allJemaah.filter((j) => {
+      if (exactIdSet.has(j.id)) return false;
+      const jName = normalizePersonName(j.nama_jemaah || '');
+      return (
+        jName.startsWith(`${namePart} `) ||
+        (jName.length >= 4 && namePart.startsWith(`${jName} `)) ||
+        matchesInitialAbbreviation(namePart, jName)
+      );
+    });
 
-    if (prefixMatches.length > 0) {
-      // Gather registrations for exact/prefix/initial matched Jemaah candidates
-      const candidates: Array<{ pendaftaran: McuHajiPendaftaran; jemaah: McuHajiJemaah }> = [];
-      for (const j of prefixMatches.slice(0, 15)) {
+    const fetchRegistrationsForJemaahList = async (list: McuHajiJemaah[]) => {
+      const out: Array<{ pendaftaran: McuHajiPendaftaran; jemaah: McuHajiJemaah }> = [];
+      for (const j of list.slice(0, 25)) {
         const pRes = await fetchJson(
           buildEntityUrl(baseUrl, 'PendaftaranMCU', undefined, { jemaah_id: j.id }, 20),
           { method: 'GET' }
@@ -762,55 +760,74 @@ export class McuHajiAdapter {
             const reg = (p.nomor_registrasi || '').trim();
             const pid = (p.id_pendaftaran || '').trim();
             if (reg.endsWith(`-${seqDigits}`) || pid.endsWith(`-${seqDigits}`)) {
-              candidates.push({ pendaftaran: p, jemaah: j });
+              out.push({ pendaftaran: p, jemaah: j });
             }
           } else {
-            candidates.push({ pendaftaran: p, jemaah: j });
+            out.push({ pendaftaran: p, jemaah: j });
           }
         }
       }
+      return out;
+    };
 
-      // Clinical guard: when matching by prefix/initial WITHOUT a sequence number,
-      // prefer active (not Selesai/Batal) registrations and never attach a first-name-only
-      // sample like "CUCU 2PP" to an unrelated completed registration from a prior month.
-      let pool = candidates;
-      if (!seqDigits) {
-        const activePool = candidates.filter((c) => {
-          const st = (c.pendaftaran.status ?? '').trim().toLowerCase();
-          return st !== 'selesai' && st !== 'batal';
-        });
-        if (activePool.length > 0) {
-          pool = activePool;
-        } else if (!isExactOnly) {
-          pool = [];
-        }
+    const isActiveReg = (p: McuHajiPendaftaran): boolean => {
+      const st = (p.status ?? '').trim().toLowerCase();
+      return st !== 'selesai' && st !== 'batal';
+    };
+
+    // Clinical guard:
+    // - Without a sequence number (e.g. "EUIS 2JPP"), prefer active exact matches first.
+    // - If exact matches are ONLY old completed/cancelled registrations (e.g. single-word "EUIS" Selesai 16/12),
+    //   check active prefix/initial matches (e.g. today's "EUIS SADIAH" Sudah Terdaftar 23/12) instead of
+    //   blindly locking onto the old completed patient.
+    // - Never attach a prefix-only sample like "CUCU 2PP" to an unrelated completed registration.
+    const exactCandidates = exactMatches.length > 0 ? await fetchRegistrationsForJemaahList(exactMatches) : [];
+    const activeExact = exactCandidates.filter((c) => isActiveReg(c.pendaftaran));
+
+    let pool: Array<{ pendaftaran: McuHajiPendaftaran; jemaah: McuHajiJemaah }> = [];
+    if (seqDigits) {
+      if (exactCandidates.length > 0) {
+        pool = exactCandidates;
+      } else if (nonExactPrefixMatches.length > 0) {
+        pool = await fetchRegistrationsForJemaahList(nonExactPrefixMatches);
       }
+    } else if (activeExact.length > 0) {
+      pool = activeExact;
+    } else {
+      const prefixCandidates =
+        nonExactPrefixMatches.length > 0 ? await fetchRegistrationsForJemaahList(nonExactPrefixMatches) : [];
+      const activePrefix = prefixCandidates.filter((c) => isActiveReg(c.pendaftaran));
+      if (activePrefix.length > 0) {
+        pool = activePrefix;
+      } else if (exactCandidates.length > 0) {
+        pool = exactCandidates;
+      }
+    }
 
-      if (pool.length === 1) {
+    if (pool.length === 1) {
+      return pool[0];
+    }
+
+    if (pool.length > 1) {
+      if (completedDateIso) {
+        const byDate = pool.filter((c) => c.pendaftaran.tanggal_registrasi === completedDateIso);
+        if (byDate.length === 1) return byDate[0];
+        if (byDate.length > 1) pool = byDate;
+      }
+      const uniqueJemaahIds = new Set(pool.map((c) => c.jemaah.id));
+      if (uniqueJemaahIds.size === 1) {
+        pool.sort((a, b) =>
+          (b.pendaftaran.tanggal_registrasi || '').localeCompare(a.pendaftaran.tanggal_registrasi || '')
+        );
         return pool[0];
       }
-
-      if (pool.length > 1) {
-        if (completedDateIso) {
-          const byDate = pool.filter((c) => c.pendaftaran.tanggal_registrasi === completedDateIso);
-          if (byDate.length === 1) return byDate[0];
-          if (byDate.length > 1) pool = byDate;
-        }
-        const uniqueJemaahIds = new Set(pool.map((c) => c.jemaah.id));
-        if (uniqueJemaahIds.size === 1) {
-          pool.sort((a, b) =>
-            (b.pendaftaran.tanggal_registrasi || '').localeCompare(a.pendaftaran.tanggal_registrasi || '')
-          );
-          return pool[0];
-        }
-        const desc = pool
-          .slice(0, 5)
-          .map((c) => `${c.jemaah.nama_jemaah} (${c.pendaftaran.nomor_registrasi})`)
-          .join(', ');
-        throw new Error(
-          `Sample '${cleanId}' cocok ke lebih dari 1 jemaah di MCU Haji (${desc}). Gunakan nomor registrasi penuh (MCU-...) agar tidak tertukar.`
-        );
-      }
+      const desc = pool
+        .slice(0, 5)
+        .map((c) => `${c.jemaah.nama_jemaah} (${c.pendaftaran.nomor_registrasi})`)
+        .join(', ');
+      throw new Error(
+        `Sample '${cleanId}' cocok ke lebih dari 1 jemaah di MCU Haji (${desc}). Gunakan nomor registrasi penuh (MCU-...) agar tidak tertukar.`
+      );
     }
 
     // 4. Safe fuzzy match for minor typing typos — ONLY when trailing 3-digit sequence (e.g. -002) is present!

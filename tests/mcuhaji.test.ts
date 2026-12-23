@@ -1218,3 +1218,116 @@ test('Compact 12-digit MCU Haji 2 JPP barcode (trailing 2, e.g. 144823120052) lo
     server.close();
   }
 });
+
+test('First-name 2JPP sample (EUIS 2JPP) prefers active prefix match (EUIS SADIAH) over old completed single-word exact match (EUIS)', async () => {
+  const posted: Array<Record<string, unknown>> = [];
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const q = url.searchParams.get('q') ? JSON.parse(url.searchParams.get('q')!) : {};
+    let body: Record<string, unknown> = {};
+    if (req.method === 'POST' || req.method === 'PUT') {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    }
+    res.setHeader('content-type', 'application/json');
+    if (req.method === 'GET' && url.pathname === '/api/entities/Sample') return res.end('[]');
+    if (req.method === 'GET' && url.pathname === '/api/entities/JemaahHaji') {
+      return res.end(
+        JSON.stringify([
+          { id: 'j-old', nama_jemaah: 'EUIS', jenis_kelamin: 'P' },
+          { id: 'j-new', nama_jemaah: 'EUIS SADIAH', jenis_kelamin: 'P' },
+        ])
+      );
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/PendaftaranMCU') {
+      if (q.jemaah_id === 'j-old') {
+        return res.end(
+          JSON.stringify([
+            { id: 'p-old', jemaah_id: 'j-old', nomor_registrasi: 'MCU-1448-1612-005', tanggal_registrasi: '2026-12-16', status: 'Selesai' },
+          ])
+        );
+      }
+      if (q.jemaah_id === 'j-new') {
+        return res.end(
+          JSON.stringify([
+            { id: 'p-new', jemaah_id: 'j-new', nomor_registrasi: 'MCU-1448-2312-005', tanggal_registrasi: '2026-12-23', status: 'Sudah Terdaftar' },
+          ])
+        );
+      }
+      return res.end('[]');
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/MasterTest') {
+      return res.end(
+        JSON.stringify([{ id: 'mt-2pp', kode: 'KIM-002', name: 'Glukosa 2 Jam PP', unit: 'mg/dL', category: 'Kimia Klinik' }])
+      );
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/MCUPemeriksaanItem') {
+      if (q.pendaftaran_id === 'p-new') {
+        return res.end(
+          JSON.stringify([
+            { id: 'mi-2pp', pendaftaran_id: 'p-new', test_id: 'mt-2pp', kode: 'KIM-002', nama: 'Glukosa 2 Jam PP', status: 'Belum' },
+          ])
+        );
+      }
+      return res.end('[]');
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/TestResult') return res.end('[]');
+    if (req.method === 'POST' && url.pathname === '/api/entities/TestResult') {
+      posted.push(body);
+      return res.end(JSON.stringify({ id: 'tr-1', ...body }));
+    }
+    if (req.method === 'PUT') return res.end(JSON.stringify({ ok: true }));
+    res.end('[]');
+  });
+
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const port = (server.address() as { port: number }).port;
+  try {
+    const adapter = new McuHajiAdapter();
+    const fetchJson = async (u: string, init: { method: 'GET' | 'POST' | 'PUT' | 'PATCH'; body?: unknown }) => {
+      const r = await fetch(u, {
+        method: init.method,
+        headers: { 'content-type': 'application/json' },
+        body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      });
+      return { status: r.status, json: await r.json() };
+    };
+    const out = await adapter.deliverMessage(
+      {
+        mode: 'mcuhaji',
+        base44ApiBaseUrl: `http://127.0.0.1:${port}/api/entities`,
+        mcuHajiResultStatus: 'Draft',
+        resultEndpointUrl: '',
+        orderQueryEndpointUrl: '',
+        apiKey: 'k',
+        timeoutMs: 3000,
+        retryIntervalMs: 5000,
+        maxRetries: 1,
+        forwardQcResults: false,
+      },
+      {
+        instrumentId: 'mindray-bs-chem-1',
+        instrumentName: 'Mindray BS-240',
+        driver: 'mindray-bs-chem',
+        protocol: 'HL7-MLLP',
+        receivedAt: '2026-12-23T06:22:10.000Z',
+        sampleId: 'EUIS 2JPP',
+        isQc: false,
+        comments: [],
+        deviceMetadata: {},
+        items: [
+          { rawCode: 'Glu-G', lisCode: 'GDS', lisCodeAliases: ['GDP', 'G2PP'], name: 'Glukosa', value: '177.5', unit: 'mg/dL', valueType: 'numeric', unmapped: false },
+        ],
+      },
+      fetchJson
+    );
+    assert.equal(out.nomorRegistrasi, 'MCU-1448-2312-005');
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].patient_name, 'EUIS SADIAH');
+    assert.equal(posted[0].test_name, 'Glukosa 2 Jam PP');
+    assert.equal(posted[0].result_value, '177,5');
+  } finally {
+    server.close();
+  }
+});
