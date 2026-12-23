@@ -151,7 +151,7 @@ export function prepareHematologyDataset(
       outOfRangeSamples,
       anomalySamples,
       reminder:
-        'Hasil dari alat bersifat otomatis dan perlu diperiksa kembali sebelum verifikasi dokter. Hitung jenis 5-part (Sysmex XN-330 / Mindray BC-5150) dibulatkan total tepat 100%; untuk 3-part (Mindray BC-30) Limfosit (LYM%) & Neutrofil Segmen (GRAN%) dibulatkan ke bilangan bulat, sedangkan Basofil/Eosinofil/Batang/Monosit diisi manual.',
+        'Hasil dari alat bersifat otomatis dan perlu diperiksa kembali sebelum verifikasi dokter. Hitung jenis 5-part (Sysmex XN-330 / Mindray BC-5150) dibulatkan total tepat 100% (sisa <100 masuk Neutrofil Batang; lebih >100 dikurangi dari Neutrofil Segmen); untuk alat 3-part (Mindray BC-30) hanya CBC yang dikirim, hitung jenis diisi manual.',
     },
   };
 }
@@ -300,7 +300,7 @@ export async function buildHematologyExcelBuffer(
 
   const legDiff = ws.getRow(legendStartRow + 2);
   legDiff.getCell(3).value =
-    'Hitung jenis 5-part (Sysmex XN-330 / Mindray BC-5150) dibulatkan total tepat 100% (sisa <100 masuk Neutrofil Batang; lebih >100 dikurangi dari Neutrofil Segmen). Untuk 3-part (Mindray BC-30), Limfosit (LYM%) & Neutrofil Segmen (GRAN%) dibulatkan ke bilangan bulat; Basofil/Eosinofil/Batang/Monosit diisi manual. Hasil alat bersifat otomatis dan perlu diperiksa sebelum verifikasi dokter.';
+    'Hitung jenis 5-part (Sysmex XN-330 / Mindray BC-5150) dibulatkan total tepat 100% (sisa <100 masuk Neutrofil Batang; lebih >100 dikurangi dari Neutrofil Segmen). Untuk alat 3-part (Mindray BC-30), hanya CBC yang dikirim dan hitung jenis diisi manual. Hasil alat bersifat otomatis dan perlu diperiksa sebelum verifikasi dokter.';
   legDiff.getCell(3).font = { name: 'Arial', size: 9, italic: true };
 
   // ── Sheet 2: Dilewati ──

@@ -353,11 +353,9 @@ describe('Base44 LIS Labkes PWK Integration End-to-End', () => {
     assert.equal(hb?.flag, 'L'); // L~N -> L
     assert.equal(leu?.nilai_angka, 5200);
     assert.equal(leu?.flag, 'N');
-    assert.equal(lim?.nilai_angka, 42); // LYM% 42.4 rounded integer -> 42
-    assert.equal(lim?.flag, 'N'); // 42 within 20-45
-    assert.equal(neu?.nilai_angka, 45); // GRAN% rounded integer -> 45
-    assert.equal(neu?.flag, 'N');
-    assert.equal(bas, undefined); // 3-part leaves Basofil empty for manual entry
+    assert.equal(lim, undefined); // 3-part Mindray BC-30 sends CBC only; all diff count fields stay blank
+    assert.equal(neu, undefined);
+    assert.equal(bas, undefined);
     assert.equal(orders.find((o) => o.id === 'ord-2')?.status, 'diperiksa');
   });
 });

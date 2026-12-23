@@ -507,37 +507,10 @@ export function extractHematologyRowFromMessage(msg: NormalizedLabMessage): {
           diffOutOfRange[dp.key] = true;
         }
       }
-    } else if (msg.driver === 'mindray-bc20s-30s' && !hasInvalidDiff) {
-      // 3-part Mindray BC-30 / BC-20s:
-      // Map LYM% -> Limfosit (rounded integer) and GRAN% -> Neutrofil Segmen (rounded integer);
-      // Basofil, Eosinofil, Neutrofil Batang, Monosit remain null for manual entry.
-      const granItem = findItemForParam(msg.items, new Set(['GRAN%', 'GRA%', '10030']));
-      let granNum: number | null = null;
-      if (granItem) {
-        const parsedGran = parseAnalyzerValue(granItem.value);
-        if (parsedGran.invalidMarker) {
-          const note = `GRAN% tidak valid dari alat (${parsedGran.invalidMarker}), cek manual`;
-          notes.push(note);
-          invalidParams.push(note);
-        } else if (parsedGran.numeric !== null) {
-          granNum = parsedGran.numeric;
-        }
-      }
-      if (rawDiff.limfosit !== undefined) {
-        const v = Math.max(0, Math.round(rawDiff.limfosit));
-        diffValues.limfosit = v;
-        if (v < 20 || v > 45) diffOutOfRange.limfosit = true;
-      }
-      if (granNum !== null) {
-        const v = Math.max(0, Math.round(granNum));
-        diffValues.neutrofilSegmen = v;
-        if (v < 40 || v > 70) diffOutOfRange.neutrofilSegmen = true;
-      }
-      if (diffValues.limfosit !== null || diffValues.neutrofilSegmen !== null) {
-        notes.push('Alat 3-part: Limfosit (LYM%) & Neutrofil Segmen (GRAN%) otomatis; Basofil/Eosinofil/Batang/Monosit diisi manual');
-      } else {
-        notes.push('Alat 3-part: hitung jenis diisi manual');
-      }
+    } else if (msg.driver === 'mindray-bc20s-30s') {
+      // 3-part Mindray BC-30 / BC-20s: send CBC only; leave all 6 diff count fields empty for manual entry
+      // so partial 3-part percentages (LYM%/MID%/GRAN%) never cause total != 100% when combined with manual diff.
+      notes.push('Alat 3-part: hitung jenis diisi manual');
     }
   }
 

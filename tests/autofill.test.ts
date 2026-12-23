@@ -306,7 +306,7 @@ test('eLabkesda filler also fills standalone Kimia Klinik rows (Ureum & Creatini
   assert.equal(inputsByKey.kim_crea.value, '0.95');
 });
 
-test('eLabkesda autofill maps Mindray BC-30 3-part LYM% -> Limfosit and GRAN% -> Neutrofil while leaving Baso/Eo/Mono blank', () => {
+test('eLabkesda autofill sends CBC only for Mindray BC-30 3-part and leaves all diff count fields blank', () => {
   const store = new BridgeStore(':memory:');
   store.saveLabResult(
     {
@@ -330,9 +330,10 @@ test('eLabkesda autofill maps Mindray BC-30 3-part LYM% -> Limfosit and GRAN% ->
     false
   );
   const sample = buildAutofillEntry(store.listResults(5)[0])!;
-  assert.equal(sample.hematology?.limfosit, '30');
-  assert.equal(sample.hematology?.neutrofilSegmen, '63');
-  assert.equal(sample.hematology?.neutrofil, '63');
+  assert.equal(sample.hematology?.hgb, '13.5');
+  assert.equal(sample.hematology?.limfosit, null);
+  assert.equal(sample.hematology?.neutrofilSegmen, null);
+  assert.equal(sample.hematology?.neutrofil, null);
   assert.equal(sample.hematology?.basofil, null);
   assert.equal(sample.hematology?.eosinofil, null);
   assert.equal(sample.hematology?.neutrofilBatang, null);
@@ -340,8 +341,9 @@ test('eLabkesda autofill maps Mindray BC-30 3-part LYM% -> Limfosit and GRAN% ->
 
   const { doc, inputsByKey } = buildMockElabkesdaDoc();
   Filler.applySampleToForm(doc, sample, { wbcPltMode: '10e3' });
-  assert.equal(inputsByKey.hem_limf.value, '30');
-  assert.equal(inputsByKey.hem_neut.value, '63');
+  assert.equal(inputsByKey.hem_hb.value, '13.5');
+  assert.equal(inputsByKey.hem_limf.value, '');
+  assert.equal(inputsByKey.hem_neut.value, '');
   assert.equal(inputsByKey.hem_baso.value, '');
   assert.equal(inputsByKey.hem_eo.value, '');
   assert.equal(inputsByKey.hem_mono.value, '');

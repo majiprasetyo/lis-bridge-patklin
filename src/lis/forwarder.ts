@@ -484,9 +484,10 @@ export class LisForwarder {
       const matchedOi = this.findMatchingOrderItem(item, orderItems, glucosePhase);
       if (!matchedOi) continue;
 
-      // For hematology with computed diff count (5-part 100%-normalized or 3-part BC-30 rounded integers),
-      // write diff count parameters in the dedicated block below instead of raw decimals
-      if (hasComputedDiff && GENERAL_LIS_DIFF_CODE_SET.has(matchedOi.test_kode.trim().toUpperCase())) {
+      // For all hematology analyzers:
+      // - 5-part (Sysmex XN-330 & Mindray BC-5150): normalized 100%-total 6-part diff count is written below.
+      // - 3-part (Mindray BC-30 / BC-20s): CBC only; skip diff count fields so all 6 are filled manually.
+      if (isHematology && GENERAL_LIS_DIFF_CODE_SET.has(matchedOi.test_kode.trim().toUpperCase())) {
         continue;
       }
 

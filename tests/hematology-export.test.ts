@@ -369,8 +369,7 @@ test('MCU Haji adapter sends 100%-normalized 6-part diff count (including HEM-00
     assert.equal(out5150.writtenCount, 7);
 
     // 3. Mindray BC-30 / BC-20s (3-part: LYM%, MID%, GRAN%):
-    //    writes WBC + Limfosit (from LYM%) + Neutrofil Segmen (from GRAN%);
-    //    Basofil, Eosinofil, Neutrofil Batang, and Monosit stay empty for manual entry!
+    //    sends CBC ONLY (WBC); all 6 diff count fields stay empty for manual entry!
     created.length = 0;
     const mindray3PartMsg: NormalizedLabMessage = {
       ...sysmexMsg,
@@ -385,11 +384,11 @@ test('MCU Haji adapter sends 100%-normalized 6-part diff count (including HEM-00
       ],
     };
     const out2 = await adapter.deliverMessage(cfg, mindray3PartMsg, fetchJson);
-    assert.equal(out2.writtenCount, 3);
+    assert.equal(out2.writtenCount, 1);
     const byName3Part = new Map(created.map((r) => [r.test_name, r.result_value]));
     assert.equal(byName3Part.get('Hitung Jumlah Leukosit'), '7.500');
-    assert.equal(byName3Part.get('Neutrofil Segmen'), '62');
-    assert.equal(byName3Part.get('Limfosit'), '30');
+    assert.equal(byName3Part.has('Neutrofil Segmen'), false);
+    assert.equal(byName3Part.has('Limfosit'), false);
     assert.equal(byName3Part.has('Basofil'), false);
     assert.equal(byName3Part.has('Eosinofil'), false);
     assert.equal(byName3Part.has('Neutrofil Batang'), false);
