@@ -444,6 +444,38 @@ export type GlucosePhaseHint = 'GDP' | 'G2PP' | 'GDS';
  * and optional trailing sequence digits (e.g., "ASEP MULYANA 037", "ELA N 2PP", "SRI SULASTRI 2JPP").
  * Strips glucose phase tags FIRST so "2PP"/"2JPP" is never misinterpreted as sequence "002".
  */
+/**
+ * Barcode label ringkas MCU Haji (tanpa awalan "MCU-" dan/atau tanpa tanda hubung):
+ *  - "14481812018"       -> "MCU-1448-1812-018" (tahun Hijriyah 14xx + DDMM + 3 digit urut)
+ *  - "1448181201801"     -> "MCU-1448-1812-018" (dengan 2 digit nomor tabung di belakang)
+ *  - "14481812018SERUM"  -> "MCU-1448-1812-018" (dengan akhiran tipe spesimen)
+ *  - "1448-1812-018"     -> "MCU-1448-1812-018"
+ *  - "448-1812-018"      -> "MCU-1448-1812-018" (jika awalan "MCU-1" terpotong pada barcode/ketikan)
+ * Mengembalikan null bila bukan format MCU Haji atau tanggal DDMM tidak sah.
+ */
+export function parseCompactMcuHajiSampleId(sampleId: string): string | null {
+  const id = sampleId.trim().toUpperCase();
+  if (!id || /^(MCU|PM|LK)-/i.test(id)) return null;
+
+  // 1. Format ber-strip tanpa awalan MCU-: "1448-1812-018" atau "448-1812-018" (+ opsional "-SERUM")
+  const dashed = /^(1[45]\d{2}|[45]\d{2})-(\d{2})(\d{2})-(\d{3})(?:-[A-Z0-9]+)?$/.exec(id);
+  if (dashed) {
+    const hijri = dashed[1].length === 3 ? `1${dashed[1]}` : dashed[1];
+    const day = Number(dashed[2]);
+    const month = Number(dashed[3]);
+    if (day < 1 || day > 31 || month < 1 || month > 12) return null;
+    return `MCU-${hijri}-${dashed[2]}${dashed[3]}-${dashed[4]}`;
+  }
+
+  // 2. Format angka ringkas tanpa strip: "14481812018" (+ opsional 2 digit tabung / akhiran spesimen)
+  const compact = /^(1[45]\d{2})(\d{2})(\d{2})(\d{3})(\d{2}|-?[A-Z][A-Z0-9-]*)?$/.exec(id);
+  if (!compact) return null;
+  const day = Number(compact[2]);
+  const month = Number(compact[3]);
+  if (day < 1 || day > 31 || month < 1 || month > 12) return null;
+  return `MCU-${compact[1]}-${compact[2]}${compact[3]}-${compact[4]}`;
+}
+
 export function parseNameAndSeqSampleId(sampleId: string): {
   namePart: string;
   seqDigits?: string;
@@ -627,11 +659,18 @@ export class McuHajiAdapter {
     }
 
     // 2. Exact match by PendaftaranMCU.nomor_registrasi or id_pendaftaran (e.g., "MCU-1448-0912-037")
-    //    Also supports tube-suffixed barcodes (e.g. "MCU-1448-0912-037-SERUM") if Sample row was not pre-created.
+    //    Also supports tube-suffixed barcodes (e.g. "MCU-1448-0912-037-SERUM") and compact numeric/short
+    //    MCU Haji barcodes (e.g. "14481812018", "1448-1812-018", "448-1812-018").
     const regCandidates = [cleanId];
     const suffixMatch = /^((?:MCU|PM)-[^-]+-\d+-\d+)-[A-Z0-9]+$/i.exec(cleanId);
     if (suffixMatch && suffixMatch[1] && !regCandidates.includes(suffixMatch[1])) {
       regCandidates.push(suffixMatch[1]);
+    }
+    const compactMcu = parseCompactMcuHajiSampleId(cleanId);
+    if (compactMcu) {
+      if (!regCandidates.includes(compactMcu)) regCandidates.push(compactMcu);
+      const pmVariant = compactMcu.replace(/^MCU-/, 'PM-');
+      if (!regCandidates.includes(pmVariant)) regCandidates.push(pmVariant);
     }
     for (const candidateReg of regCandidates) {
       for (const field of ['nomor_registrasi', 'id_pendaftaran'] as const) {

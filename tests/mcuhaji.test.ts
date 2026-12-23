@@ -8,6 +8,7 @@ import {
   comparePersonNames,
   formatMcuHajiValue,
   mapToMcuHajiFlag,
+  parseCompactMcuHajiSampleId,
   parseNameAndSeqSampleId,
   pickGenderNormalRange,
 } from '../src/lis/mcuhaji.ts';
@@ -973,5 +974,114 @@ test('Mindray UA-600T numeric Sample ID (000001) safely matches today tail seque
     store.close();
     mcuServer.close();
     genServer.close();
+  }
+});
+
+test('Compact MCU Haji barcodes (14481812018 / 448-1812-018) resolve MCU-1448-1812-018 for both delivery and BS-240 worklist lookup', async () => {
+  assert.equal(parseCompactMcuHajiSampleId('14481812018'), 'MCU-1448-1812-018');
+  assert.equal(parseCompactMcuHajiSampleId('1448181201801'), 'MCU-1448-1812-018');
+  assert.equal(parseCompactMcuHajiSampleId('14481812018SERUM'), 'MCU-1448-1812-018');
+  assert.equal(parseCompactMcuHajiSampleId('1448-1812-018'), 'MCU-1448-1812-018');
+  assert.equal(parseCompactMcuHajiSampleId('448-1812-018'), 'MCU-1448-1812-018');
+  assert.equal(parseCompactMcuHajiSampleId('261217000201'), null); // LIS Umum compact barcode must stay null!
+  assert.equal(parseCompactMcuHajiSampleId('14489999018'), null); // invalid DDMM
+
+  const posted: Array<Record<string, unknown>> = [];
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const q = url.searchParams.get('q') ? JSON.parse(url.searchParams.get('q')!) : {};
+    let body: Record<string, unknown> = {};
+    if (req.method === 'POST' || req.method === 'PUT') {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    }
+    res.setHeader('content-type', 'application/json');
+    if (req.method === 'GET' && url.pathname === '/api/entities/Sample') return res.end('[]');
+    if (req.method === 'GET' && url.pathname === '/api/entities/PendaftaranMCU') {
+      if (q.nomor_registrasi === 'MCU-1448-1812-018') {
+        return res.end(
+          JSON.stringify([
+            { id: 'p-18', jemaah_id: 'j-18', nomor_registrasi: 'MCU-1448-1812-018', status: 'Sudah Terdaftar' },
+          ])
+        );
+      }
+      return res.end('[]');
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/JemaahHaji/j-18') {
+      return res.end(JSON.stringify({ id: 'j-18', nama_jemaah: 'ANTON PELITA NUGROHO', jenis_kelamin: 'L' }));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/MasterTest') {
+      return res.end(
+        JSON.stringify([{ id: 'mt-chol', kode: 'KIM-004', name: 'Kolesterol Total', unit: 'mg/dL', category: 'Kimia Klinik' }])
+      );
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/MCUPemeriksaanItem') {
+      return res.end(
+        JSON.stringify([
+          { id: 'mi-chol', pendaftaran_id: 'p-18', test_id: 'mt-chol', kode: 'KIM-004', nama: 'Kolesterol Total', status: 'Belum' },
+        ])
+      );
+    }
+    if (req.method === 'GET' && url.pathname === '/api/entities/TestResult') return res.end('[]');
+    if (req.method === 'POST' && url.pathname === '/api/entities/TestResult') {
+      posted.push(body);
+      return res.end(JSON.stringify({ id: 'tr-1', ...body }));
+    }
+    if (req.method === 'PUT') return res.end(JSON.stringify({ ok: true }));
+    res.end('[]');
+  });
+
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const port = (server.address() as { port: number }).port;
+  const store = new BridgeStore(':memory:');
+  try {
+    const forwarder = new LisForwarder(
+      {
+        mode: 'dual',
+        base44ApiBaseUrl: `http://127.0.0.1:${port}/api/entities`,
+        apiKey: 'k',
+        resultEndpointUrl: '',
+        orderQueryEndpointUrl: '',
+        timeoutMs: 3000,
+        retryIntervalMs: 5000,
+        maxRetries: 1,
+        forwardQcResults: false,
+      },
+      store,
+      { 'mindray-bs-chem': { TC: { lisCode: 'CHOL', channelNo: '6', name: 'Kolesterol Total' } } }
+    );
+
+    // 1. Bidirectional worklist lookup by compact barcode "14481812018"
+    const order = await forwarder.lookupOrderForSample('14481812018', 'mindray-bs-chem');
+    assert.ok(order);
+    assert.equal(order.sampleId, '14481812018');
+    assert.equal(order.patientId, 'MCU-1448-1812-018');
+    assert.deepEqual(order.tests, ['6']);
+
+    // 2. Result delivery by compact barcode "14481812018"
+    store.saveLabResult(
+      {
+        instrumentId: 'mindray-bs-chem-1',
+        instrumentName: 'Mindray BS-240',
+        driver: 'mindray-bs-chem',
+        protocol: 'HL7-MLLP',
+        receivedAt: new Date().toISOString(),
+        sampleId: '14481812018',
+        isQc: false,
+        comments: [],
+        deviceMetadata: {},
+        items: [{ rawCode: 'TC', lisCode: 'CHOL', name: 'Kolesterol Total', value: '185.0', unit: 'mg/dL', valueType: 'numeric', unmapped: false }],
+      },
+      false
+    );
+    await forwarder.flushOnce();
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].registration_number, 'MCU-1448-1812-018');
+    assert.equal(posted[0].patient_name, 'ANTON PELITA NUGROHO');
+    assert.equal(posted[0].result_value, '185,0');
+  } finally {
+    store.close();
+    server.close();
   }
 });

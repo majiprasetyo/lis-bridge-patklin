@@ -20,6 +20,7 @@ import {
   McuHajiAdapter,
   comparePersonNames,
   normalizePersonName,
+  parseCompactMcuHajiSampleId,
   parseNameAndSeqSampleId,
 } from './mcuhaji.ts';
 
@@ -825,8 +826,8 @@ export class LisForwarder {
       return;
     }
 
-    // 2. Explicit MCU Haji prefix (e.g. MCU-1448-1112-003 or PM-1448-...) -> MCU Haji Base44 only
-    if (/^(MCU|PM)-/i.test(cleanId)) {
+    // 2. Explicit or compact MCU Haji prefix (e.g. MCU-1448-1112-003, PM-1448-..., 14481812018, 448-1812-018) -> MCU Haji Base44 only
+    if (/^(MCU|PM)-/i.test(cleanId) || parseCompactMcuHajiSampleId(cleanId)) {
       await this.mcuHaji.deliverMessage(this.cfg, msg, (url, init) => this.fetchJson(url, init, this.cfg.apiKey));
       return;
     }
@@ -1042,7 +1043,7 @@ export class LisForwarder {
       if (/^LK-/i.test(cleanId)) {
         return this.lookupGeneralLisOrder(cleanId, driver);
       }
-      if (/^(MCU|PM)-/i.test(cleanId)) {
+      if (/^(MCU|PM)-/i.test(cleanId) || parseCompactMcuHajiSampleId(cleanId)) {
         return this.lookupMcuHajiOrder(cleanId, driver);
       }
       const fromGeneral = await this.lookupGeneralLisOrder(cleanId, driver);
